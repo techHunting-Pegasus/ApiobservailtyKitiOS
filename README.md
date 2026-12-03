@@ -282,6 +282,80 @@ in a child process. In `observerdemo` (Debug only), launch with
 git-ignored `APIObservability-Info.plist` and crash 3 s after launch. The
 **Crash test** button does the same crash.
 
+## Performance monitoring
+
+`APIAnalytics.start` also watches the app's memory, CPU and battery, and finds
+leaked screens, CPU hotspots and hangs with the class / file / line behind them.
+It is on by default; nothing else is needed in the app.
+
+```swift
+APIAnalytics.shared.start(configuration: .init(
+    apiKey: "obs_xxx",
+    autoTrackPerformance: true,   // default: samples, hotspots, hangs, leaks, battery
+    performanceProfiling: false   // default: allocation tracking, see below
+))
+```
+
+- `autoTrackPerformance` (default `true`): a resource sample every minute plus the
+  detectors below. Set `false` to turn all of it off.
+- `performanceProfiling` (default `false`): memory hotspots with the allocating
+  file:line. It uses `malloc_logger`, an undocumented libmalloc hook, so use it in
+  **Debug and TestFlight builds only. Never enable it in App Store builds.**
+
+### What is measured
+
+| Kind | When | Value | Where in the code |
+|---|---|---|---|
+| Sample (Memory / CPU / Battery charts) | every 60 s | MB, %, %/h | the screen on display |
+| `leak` | a popped / dismissed view controller still alive 3 s later | – | exact: class, its file:line, where it was created |
+| `cpu_hotspot` | app CPU ≥ 70 %: 20 samples of the busiest thread, 50 ms apart | % | exact: the hottest app line |
+| `hang` | main thread stuck ≥ 2 s | ms | exact: what main was running |
+| `memory_spike` | footprint ≥ 50 % of the limit, or +150 MB in 5 s | MB | what main was running at that moment |
+| `memory_warning` | iOS memory warning | MB | what main was running at that moment |
+| `memory_hotspot` | only with `performanceProfiling`: ≥ 5 MB live from one stack | MB (estimated) | exact: the allocating line |
+| `battery_drain` | ≥ 20 %/h for ≥ 10 min unplugged (once per hour per screen) | %/h | screen only (iOS gives no per-line battery data) |
+| `cpu_exception`, `hang` | from MetricKit (iOS), usually on the next launch | CPU s, ms | exact, from Apple's stack |
+
+The dashboard's **Performance** page has four tabs: **Memory** (chart, heaviest
+screens, spikes / warnings / hotspots), **CPU** (chart, hotspots, hangs), **Battery**
+(drain chart, Low Power Mode and thermal state, drain issues) and **Leaks**.
+
+Honest limits:
+- A memory spike or warning shows the main thread's stack at that moment: what was
+  running, not necessarily the line that allocated. The allocating line needs
+  `performanceProfiling`.
+- Leaks cover view controllers (UIKit and `UIHostingController`). SwiftUI views are
+  structs and cannot leak by themselves; other object leaks are not detected in v1.
+- The Simulator has no battery: level and drain are empty there.
+- The screen is the one analytics last logged (`screen_view`); a SwiftUI screen
+  needs `.trackScreen("Name")` to be named.
+
+### Overhead and privacy
+
+- One serial background queue (QoS utility). The main thread only runs a tiny
+  block once a second (the hang watchdog), one block per minute (battery level),
+  and the 3 s leak check after a screen closes.
+- Cheap checks every 5 s (two Mach calls); stack sampling only when CPU is high,
+  at most once a minute.
+- Data waits on disk (max 2,000 samples, 50 reports) and is uploaded every 5
+  minutes, at launch and when the app goes to the background.
+- No user content is collected: only numbers, class names, screen names and code
+  addresses (turned into file:line on the server with your dSYMs).
+
+### Test performance monitoring
+
+```sh
+bash scripts/test-performance.sh
+```
+
+Covers the Mach readers, stack capture of a real thread, CPU hotspot grouping,
+the hang watchdog, the leak rules, the allocation tables (and the real
+`malloc_logger` hook on macOS), MetricKit JSON, battery drain math, payloads,
+store caps and upload keep/delete rules. In `observerdemo` (Debug only) the
+buttons **Leak a screen**, **Burn CPU 5 s**, **Allocate 300 MB** and **Block main 3 s**
+create each problem; launching with `-APIObsLocalE2E -APIObsPerfTest` runs all four
+automatically against the local backend.
+
 ## Run networking regression tests
 
 ```sh

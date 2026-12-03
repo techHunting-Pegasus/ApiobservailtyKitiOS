@@ -40,6 +40,18 @@ struct ContentView: View {
                 DebugCrashTest.crashNow()
             }
             .buttonStyle(.bordered)
+
+            // Performance monitoring test (see DebugPerformanceTest.swift).
+            HStack {
+                Button("Leak a screen") { DebugPerformanceTest.leakAScreen() }
+                Button("Burn CPU 5 s") { DebugPerformanceTest.burnCPUForFiveSeconds() }
+            }
+            .buttonStyle(.bordered)
+            HStack {
+                Button("Allocate 300 MB") { DebugPerformanceTest.allocate300Megabytes() }
+                Button("Block main 3 s") { DebugPerformanceTest.blockMainThreadForThreeSeconds() }
+            }
+            .buttonStyle(.bordered)
             #endif
 
             ScrollView {

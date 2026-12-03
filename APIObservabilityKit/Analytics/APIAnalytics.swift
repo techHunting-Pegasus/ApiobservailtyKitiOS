@@ -119,6 +119,10 @@ public final class APIAnalytics: @unchecked Sendable {
             UIViewController.enableAnalyticsScreenTracking()
         }
         #endif
+
+        if configuration.autoTrackPerformance {
+            startPerformanceMonitoring(configuration: configuration, context: context)
+        }
     }
 
     /// Logs a custom event. Names must start with a letter and contain only letters,
@@ -360,6 +364,41 @@ public final class APIAnalytics: @unchecked Sendable {
         }
         // Also retries reports a previous launch could not send.
         CrashReportUploader().uploadPending(from: store, to: url, apiKey: configuration.apiKey)
+    }
+
+    // MARK: - Performance
+
+    /// Starts `PerformanceMonitor` with this launch's device details. Main thread.
+    @MainActor
+    private func startPerformanceMonitoring(configuration: APIAnalyticsConfiguration, context: Context) {
+        guard let endpoints = PerformanceUploader.endpoints(analyticsEndpoint: configuration.endpoint) else {
+            APIObservabilityLogger.log("APIAnalytics: no performance endpoint for \(configuration.endpoint), performance monitoring off")
+            return
+        }
+        let info = Bundle.main.infoDictionary
+        let device = PerformanceDeviceContext(
+            appVersion: context.appVersion,
+            buildNumber: info?["CFBundleVersion"] as? String ?? "Unknown",
+            osVersion: context.iosVersion,
+            deviceModel: context.deviceModel,
+            anonymousId: context.anonymousId,
+            isDebug: configuration.debug
+        )
+        PerformanceMonitor.shared.start(PerformanceMonitor.Settings(
+            apiKey: configuration.apiKey,
+            samplesURL: endpoints.samples,
+            issuesURL: endpoints.issues,
+            profiling: configuration.performanceProfiling,
+            device: device,
+            supportDirectory: Self.supportDirectory,
+            screenName: { [weak self] in self?.currentScreenName() }
+        ))
+    }
+
+    /// The screen last logged with `screen_view`, for performance samples. Any queue
+    /// except `queue` itself (it reads the state there).
+    func currentScreenName() -> String? {
+        queue.sync { currentScreen?.name }
     }
 
     // MARK: - Lifecycle

@@ -45,6 +45,16 @@ public struct APIAnalyticsConfiguration: Sendable {
     /// properties. Works with `debug` on or off. Set `false` for release builds.
     public var logUploads: Bool
 
+    /// Monitor performance: a resource sample every minute (memory, CPU, battery),
+    /// CPU hotspots, main-thread hangs, memory spikes and warnings, battery drain
+    /// and leaked view controllers, each with class / file / line where possible.
+    public var autoTrackPerformance: Bool
+
+    /// Memory hotspots with the allocating file:line. Uses the undocumented
+    /// `malloc_logger` hook, so it is for Debug and TestFlight builds ONLY:
+    /// never enable it in App Store builds. Needs `autoTrackPerformance`.
+    public var performanceProfiling: Bool
+
     public init(
         apiKey: String,
         endpoint: URL = URL(string: "https://api-observability-backend.onrender.com/api/v1/analytics/events")!,
@@ -55,7 +65,9 @@ public struct APIAnalyticsConfiguration: Sendable {
         autoTrackScreens: Bool = true,
         sessionTimeout: TimeInterval = 30 * 60,
         autoTrackCrashes: Bool = true,
-        logUploads: Bool = true
+        logUploads: Bool = true,
+        autoTrackPerformance: Bool = true,
+        performanceProfiling: Bool = false
     ) {
         self.apiKey = apiKey
         self.endpoint = endpoint
@@ -67,5 +79,7 @@ public struct APIAnalyticsConfiguration: Sendable {
         self.sessionTimeout = sessionTimeout
         self.autoTrackCrashes = autoTrackCrashes
         self.logUploads = logUploads
+        self.autoTrackPerformance = autoTrackPerformance
+        self.performanceProfiling = performanceProfiling
     }
 }
