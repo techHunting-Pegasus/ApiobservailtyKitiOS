@@ -16,6 +16,7 @@ xcrun swiftc -swift-version 5 -module-cache-path "$TEMP_DIR/module-cache" \
     APIObservabilityKit/Models/*.swift \
     APIObservabilityKit/Security/*.swift \
     APIObservabilityKit/Storage/*.swift \
+    APIObservabilityKit/Logging/*.swift \
     APIObservabilityKit/Upload/*.swift \
     Tests/Support/DeviceInfo.swift Tests/NetworkingRegressionTests.swift \
     -o "$TEMP_DIR/networking-tests"

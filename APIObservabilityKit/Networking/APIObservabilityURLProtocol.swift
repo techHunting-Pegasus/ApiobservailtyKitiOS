@@ -221,29 +221,32 @@ final class APIObservabilityURLProtocol: URLProtocol, @unchecked Sendable {
         let body = configuration.logRequestBody
             ? capturedRequestBody(configuration: configuration) : nil
 
-        print("""
-        
-        ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-        API REQUEST
-        ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+        // Console output is optional (logToConsole); uploads are unaffected.
+        if configuration.logToConsole {
+            print("""
+            
+            ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+            API REQUEST
+            ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-        Request ID:
-        \(requestId)
+            Request ID:
+            \(requestId)
 
-        Method:
-        \(request.httpMethod ?? "UNKNOWN")
+            Method:
+            \(request.httpMethod ?? "UNKNOWN")
 
-        URL:
-        \(request.url?.absoluteString ?? "")
+            URL:
+            \(request.url?.absoluteString ?? "")
 
-        Headers:
-        \(headers ?? [:])
+            Headers:
+            \(headers ?? [:])
 
-        Body:
-        \(body ?? "nil")
+            Body:
+            \(body ?? "nil")
 
-        ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-        """)
+            ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+            """)
+        }
     }
 
     private func captureResponse(
@@ -358,38 +361,41 @@ final class APIObservabilityURLProtocol: URLProtocol, @unchecked Sendable {
         APIObservabilityStore.shared
             .save(log)
 
-        print("""
-        
-        ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-        API RESPONSE
-        ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+        // Console output is optional (logToConsole); uploads are unaffected.
+        if configuration.logToConsole {
+            print("""
+            
+            ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+            API RESPONSE
+            ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-        Request ID:
-        \(requestId)
+            Request ID:
+            \(requestId)
 
-        Method:
-        \(request.httpMethod ?? "UNKNOWN")
+            Method:
+            \(request.httpMethod ?? "UNKNOWN")
 
-        URL:
-        \(request.url?.absoluteString ?? "")
+            URL:
+            \(request.url?.absoluteString ?? "")
 
-        Status:
-        \(response?.statusCode ?? 0)
+            Status:
+            \(response?.statusCode ?? 0)
 
-        Headers:
-        \(configuration.logResponseHeaders ? (responseHeaders ?? [:]) : [:])
+            Headers:
+            \(configuration.logResponseHeaders ? (responseHeaders ?? [:]) : [:])
 
-        Duration:
-        \(durationMs) ms
+            Duration:
+            \(durationMs) ms
 
-        Response:
-        \(configuration.logResponseBody ? (responseBody ?? "nil") : "nil")
+            Response:
+            \(configuration.logResponseBody ? (responseBody ?? "nil") : "nil")
 
-        Error:
-        \(error?.localizedDescription ?? "nil")
+            Error:
+            \(error?.localizedDescription ?? "nil")
 
-        ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-        """)
+            ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+            """)
+        }
     }
 }
 

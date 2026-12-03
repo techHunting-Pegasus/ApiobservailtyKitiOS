@@ -9,15 +9,17 @@ import Foundation
 struct AnalyticsUploader {
 
     enum Outcome {
-        /// Accepted (2xx), or permanently rejected (4xx): remove the events.
-        case done
+        /// Accepted by the server (2xx): remove the events.
+        case accepted(status: Int)
+        /// Permanently rejected (4xx): remove the events, they would never be accepted.
+        case rejected
         /// Network error, timeout, 429 or 5xx: keep the events and retry on a later flush.
         case retryLater
     }
 
     // Like the monitoring uploader: no protocol classes, so APIObservability never
-    // captures the SDK's own analytics requests.
-    private static let session: URLSession = {
+    // captures the SDK's own analytics requests. Also used for crash reports.
+    static let session: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = []
         return URLSession(configuration: configuration)
@@ -38,7 +40,7 @@ struct AnalyticsUploader {
             request.httpBody = try JSONEncoder().encode(batch)
         } catch {
             print("APIAnalytics: could not encode batch: \(error.localizedDescription)")
-            completion(.done)
+            completion(.rejected)
             return
         }
 
@@ -46,10 +48,10 @@ struct AnalyticsUploader {
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             switch status {
             case 200..<300:
-                completion(.done)
+                completion(.accepted(status: status))
             case 400..<500 where status != 408 && status != 429:
                 print("APIAnalytics: batch rejected with HTTP \(status), events dropped")
-                completion(.done)
+                completion(.rejected)
             default:
                 print("APIAnalytics: upload failed (\(error?.localizedDescription ?? "HTTP \(status)")), will retry")
                 completion(.retryLater)

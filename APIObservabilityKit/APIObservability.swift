@@ -7,15 +7,31 @@
 
 import Foundation
 
-public final class APIObservability {
+public final class APIObservability: @unchecked Sendable {
 
     public static let shared =
         APIObservability()
 
-    public private(set) var configuration:
-        APIObservabilityConfiguration?
-    
-    private var flushTimer: Timer?
+    /// The active configuration, or `nil` when the SDK is stopped.
+    /// Read from URLSession threads and written by `start`/`stop`, so access
+    /// goes through `stateLock` (it was an unprotected var, a data race).
+    public var configuration: APIObservabilityConfiguration? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return storedConfiguration
+    }
+
+    private let stateLock = NSLock()
+    private var storedConfiguration: APIObservabilityConfiguration?
+
+    /// GCD timer instead of `Timer`: `Timer` only fires on a thread with a
+    /// run loop, so auto-upload silently never ran when `start` was called
+    /// from a background thread.
+    private var flushTimer: DispatchSourceTimer?
+    private let timerQueue = DispatchQueue(
+        label: "com.apiobservability.timer",
+        qos: .utility
+    )
 
     private init() {}
 
@@ -59,64 +75,62 @@ public final class APIObservability {
             APIObservabilityConfiguration =
                 .init()
     ) {
+        stateLock.lock()
+        let alreadyStarted = storedConfiguration != nil
+        if !alreadyStarted {
+            storedConfiguration = configuration
+        }
+        stateLock.unlock()
 
-        guard
-            self.configuration == nil
-        else {
+        guard !alreadyStarted else {
             return
         }
-
-        self.configuration =
-            configuration
 
         URLProtocol.registerClass(
             APIObservabilityURLProtocol.self
         )
         if configuration.enabled && configuration.uploadLogs {
-            startAutomaticUpload()
+            startAutomaticUpload(interval: configuration.interval)
         }
 
-        print(
-            "APIObservability started"
-        )
+        APIObservabilityLogger.log("APIObservability started")
     }
 
     public func stop() {
-        flushTimer?.invalidate()
-               flushTimer = nil
+        APIObservabilityLogger.log("APIObservability stopped")
+
+        timerQueue.sync {
+            flushTimer?.cancel()
+            flushTimer = nil
+        }
 
         URLProtocol.unregisterClass(
             APIObservabilityURLProtocol.self
         )
 
-        configuration = nil
-
-        print(
-            "APIObservability stopped"
-        )
+        stateLock.lock()
+        storedConfiguration = nil
+        stateLock.unlock()
     }
-    
-    private func startAutomaticUpload() {
 
-          
+    private func startAutomaticUpload(interval: Double) {
+        // A zero or negative interval would spin the timer; use 10 s instead.
+        let safeInterval = interval > 0 ? interval : 10.0
+        timerQueue.sync {
+            flushTimer?.cancel()
+            let timer = DispatchSource.makeTimerSource(queue: timerQueue)
+            timer.schedule(deadline: .now() + safeInterval, repeating: safeInterval)
+            timer.setEventHandler { [weak self] in
+                self?.uploadPendingLogs()
+            }
+            timer.resume()
+            flushTimer = timer
+        }
 
-           flushTimer?.invalidate()
+        // Upload anything saved by a previous launch right away.
+        uploadPendingLogs()
+    }
 
-           flushTimer = Timer.scheduledTimer(
-            withTimeInterval: configuration?.interval ?? 10.0,
-               repeats: true
-           ) { [weak self] _ in
-
-               guard let self else {
-                   return
-               }
-
-               self.uploadPendingLogs()
-           }
-
-           // Upload immediately once on startup
-           uploadPendingLogs()
-       }
     private func uploadPendingLogs() {
         uploadPendingLogs(pendingLogCount: nil)
     }
@@ -142,7 +156,7 @@ public final class APIObservability {
             ?? URL(string: "https://api-observability-backend.onrender.com/api/v1/monitoring/logs")
 
         guard let monitoringURL = url else {
-            print("Monitoring URL is invalid")
+            APIObservabilityLogger.log("APIObservability: monitoring URL is invalid")
             return
         }
 

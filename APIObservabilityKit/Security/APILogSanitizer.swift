@@ -56,10 +56,14 @@ enum APILogSanitizer {
                     with: limitedData
                 )
         else {
-            return String(
+            let text = String(
                 data: limitedData,
                 encoding: .utf8
             )
+            // Form bodies ("user=a&password=b") were never redacted before.
+            return text.map {
+                sanitizeFormEncoded($0, sensitiveKeys: sensitiveKeys)
+            }
         }
 
         let sanitized =
@@ -125,5 +129,26 @@ enum APILogSanitizer {
         }
 
         return object
+    }
+
+    /// Masks values of sensitive keys in a URL-encoded form body.
+    /// Text that is not a form (plain text, XML) is returned unchanged.
+    static func sanitizeFormEncoded(
+        _ text: String,
+        sensitiveKeys: Set<String>
+    ) -> String {
+        let pairs = text.split(separator: "&", omittingEmptySubsequences: false)
+        let looksLikeForm = !text.contains(" ") && !text.contains("\n")
+            && pairs.allSatisfy { $0.contains("=") }
+        guard looksLikeForm else {
+            return text
+        }
+
+        return pairs.map { pair -> String in
+            let parts = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            let rawKey = String(parts[0])
+            let key = (rawKey.removingPercentEncoding ?? rawKey).lowercased()
+            return sensitiveKeys.contains(key) ? rawKey + "=******" : String(pair)
+        }.joined(separator: "&")
     }
 }

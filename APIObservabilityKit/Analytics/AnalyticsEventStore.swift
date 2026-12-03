@@ -48,7 +48,10 @@ final class AnalyticsEventStore {
     }
 
     static var defaultFileURL: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        // `first` instead of `[0]`: never trap, fall back to the temp directory.
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return base
             .appendingPathComponent("APIObservability", isDirectory: true)
             .appendingPathComponent("analytics-events.json")
     }

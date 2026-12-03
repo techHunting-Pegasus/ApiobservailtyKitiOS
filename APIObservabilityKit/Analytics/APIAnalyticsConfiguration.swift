@@ -36,6 +36,15 @@ public struct APIAnalyticsConfiguration: Sendable {
     /// A new session starts when the app returns after this many seconds in the background.
     public var sessionTimeout: TimeInterval
 
+    /// Report crashes of the app as `app_crash` on the next launch. Handlers chain to
+    /// any crash reporter installed earlier (Crashlytics, Sentry, ...). Set `false` to
+    /// install no handlers at all.
+    public var autoTrackCrashes: Bool
+
+    /// Print each successful upload to the console: how many events, their names and
+    /// properties. Works with `debug` on or off. Set `false` for release builds.
+    public var logUploads: Bool
+
     public init(
         apiKey: String,
         endpoint: URL = URL(string: "https://api-observability-backend.onrender.com/api/v1/analytics/events")!,
@@ -44,7 +53,9 @@ public struct APIAnalyticsConfiguration: Sendable {
         flushInterval: TimeInterval = 30,
         batchSize: Int = 20,
         autoTrackScreens: Bool = true,
-        sessionTimeout: TimeInterval = 30 * 60
+        sessionTimeout: TimeInterval = 30 * 60,
+        autoTrackCrashes: Bool = true,
+        logUploads: Bool = true
     ) {
         self.apiKey = apiKey
         self.endpoint = endpoint
@@ -54,5 +65,7 @@ public struct APIAnalyticsConfiguration: Sendable {
         self.batchSize = max(1, batchSize)
         self.autoTrackScreens = autoTrackScreens
         self.sessionTimeout = sessionTimeout
+        self.autoTrackCrashes = autoTrackCrashes
+        self.logUploads = logUploads
     }
 }

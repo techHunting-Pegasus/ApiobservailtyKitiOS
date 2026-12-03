@@ -55,6 +55,30 @@ can appear between your own console messages. A GET request without a payload
 normally logs `Body: nil`. Response bodies are captured as received from the
 server, before application-level decoding or decryption in `doParse`.
 
+## Safety defaults (Phase A)
+
+- **Redaction is on by default.** Without passing anything, these headers are
+  masked: `authorization`, `proxy-authorization`, `cookie`, `set-cookie`,
+  `x-api-key`, `api-key`, `x-auth-token`, `x-access-token`; and these JSON or
+  form-body keys: `password`, `token`, `access_token`, `refresh_token`,
+  `id_token`, `authorization`, `api_key`, `apikey`, `secret`, `client_secret`.
+  Passing your own `sensitiveHeaders` / `sensitiveBodyKeys` replaces the
+  defaults; use `APIObservabilityConfiguration.defaultSensitiveHeaders.union([...])`
+  to extend them. URL-encoded form bodies are redacted too.
+- **`logToConsole`** (default `true`) is a master switch for all SDK console
+  output. Set it to `false` in Release builds:
+  `logToConsole: false`.
+- **Logs survive an app kill.** Pending logs are saved as small files in
+  `Application Support/APIObservability/pending-logs` (excluded from backup,
+  protected until first unlock) and uploaded on the next launch. The queue is
+  capped at 500 logs / 5 MB; the oldest are dropped first.
+- **Retries back off.** Network errors, 408, 429 and 5xx retry after the
+  upload interval doubled per failure (max 5 minutes, with jitter). Other 4xx
+  responses (for example an invalid key) drop that batch instead of retrying
+  forever.
+- `start`, `stop` and `configuration` are thread-safe, and automatic upload
+  works even when `start` is called from a background thread.
+
 ## Console and upload controls
 
 Console output and monitoring payloads have independent field controls:
@@ -132,8 +156,30 @@ Events go to `POST /api/v1/analytics/events` with the `X-API-Key` header.
 - Event and parameter names: letters, digits and `_`, starting with a letter,
   max 40 characters. Parameter values: `String`, `Int`, `Double`, `Bool`.
 
-Automatic events: `session_start` (launch, and return after `sessionTimeout`,
-default 30 min, in the background) and `screen_view`.
+### Automatic events
+
+Logged by the framework itself; the app needs no code.
+
+| Event | When | Parameters |
+|---|---|---|
+| `first_open` | First launch after install | |
+| `app_update` | App version differs from the last launch | `previous_app_version`, `app_version` |
+| `app_open` | Launch and every return to the foreground | `source`: `launch` / `foreground` |
+| `session_start` | Launch, and return after `sessionTimeout` (default 30 min) in the background | |
+| `session_end` | A session timed out, or the previous run was closed or crashed (sent on the next launch, timestamped at its last activity) | `duration_ms`, `reason`: `timeout` / `app_closed` / `crash` |
+| `screen_view` | A screen appears | `screen_name`, `screen_class` |
+| `screen_duration` | A screen is left or the app goes to the background | `screen_name`, `screen_class`, `duration_ms` |
+| `user_engagement` | App goes to the background | `engagement_time_ms` (foreground time) |
+| `app_background` | App goes to the background | `foreground_duration_ms`, `session_duration_ms` |
+| `app_crash` | Next launch after a crash | `crash_type`: `signal` / `exception`, `signal`, `exception_name`, `exception_reason` |
+
+Handled errors are reported by the app: `APIAnalytics.shared.logError(error, context: "checkout")`
+logs `app_error` (`error_domain`, `error_code`, `error_description`, `context`).
+
+Crashes cannot be uploaded while the app dies, so a small marker file is written
+and `app_crash` is sent on the next launch. The handlers call any crash reporter
+installed before them (Crashlytics, Sentry, ...). Pass `autoTrackCrashes: false`
+to install none. Force-quit and out-of-memory kills cannot be detected.
 
 ### Screen tracking
 
@@ -158,6 +204,83 @@ var body: some View {
 ```
 
 The same screen reported twice within one second is logged once.
+
+## Crash reports and readable stacks (dSYM)
+
+With `autoTrackCrashes` on (the default), a crash is sent twice on the next launch:
+the `app_crash` analytics event (unchanged), and a full crash report to
+`POST /api/v1/crashes` on the same server as the analytics endpoint.
+
+**What the report contains:** crash type, signal or exception name and reason,
+the stack as raw addresses (up to 128), app version and build, iOS version,
+device model, the analytics anonymous id, and the loaded binaries the stack
+points into (name, UUID, load address, size). It has no user data. Each launch
+saves its own list of loaded binaries, because the load addresses change on
+every launch and the crash is reported by the next one. A report that cannot
+be sent is kept (up to 10) and retried on the next launch with the same `crashId`.
+
+**Why dSYMs:** a release build has no function names or line numbers, only
+addresses. The backend turns them into `function (file:line)` with the dSYM
+of the exact build (matched by UUID). Without the dSYM the issue still shows
+up, but only with addresses.
+
+### One-time setup: automatic upload after every build (like Crashlytics)
+
+1. **Add `APIObservability-Info.plist` to the app target.** Copy
+   `APIObservability-Info.example.plist` and fill in `API_KEY` and `BASE_URL`
+   (e.g. `https://api-observability-backend.onrender.com`). The file holds your
+   project key, so add it to `.gitignore`.
+2. **Add a Run Script build phase** to the app target, as the last phase:
+   ```sh
+   "${SRCROOT}/path/to/ApiobservailtyKitiOS/scripts/run-dsym-upload"
+   ```
+   With User Script Sandboxing on, add these Input Files so the script may read them:
+   ```
+   ${DWARF_DSYM_FOLDER_PATH}/${DWARF_DSYM_FILE_NAME}/Contents/Resources/DWARF/${TARGET_NAME}
+   $(BUILT_PRODUCTS_DIR)/$(INFOPLIST_PATH)
+   $(BUILT_PRODUCTS_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/APIObservability-Info.plist
+   ```
+3. **Release → Debug Information Format = "DWARF with dSYM File"** (Build Settings).
+   This is Xcode's default for Release; Debug uses plain DWARF and makes no dSYM.
+
+The script never slows down or fails a build. It starts the upload in the
+background, waits up to 30 s for Xcode to write the dSYM, uploads every `.dSYM`
+in the build folder (the app and its embedded frameworks), and skips UUIDs already
+uploaded to the same backend and project (API key). The build log shows one line with the log file:
+`~/Library/Logs/APIObservability/dsym-upload.log`. A configuration without
+dSYMs prints a `note:`. A missing plist prints a `warning:`, and the build
+continues. `APIOBS_API_KEY` / `APIOBS_URL` environment variables override the plist.
+
+### Manual upload (fallback, CI, App Store "Download dSYMs")
+
+```sh
+scripts/upload-dsyms.sh --url https://your-backend --api-key <key> --path <.xcarchive | .dSYM | folder>
+```
+
+It prints each dSYM's UUID and the server's answer. The key and URL can also come
+from `APIOBS_API_KEY` / `APIOBS_URL`, and the key is never printed. It exits 0 even
+when an upload fails, so an archive never breaks; add `--strict` to fail instead.
+In an Archive post-action it finds the archive's dSYMs by itself.
+
+### Check it in the dashboard
+
+**Settings → Debug symbols** lists the uploaded dSYMs (binary, UUID, architecture).
+A crash issue then shows the readable stack, e.g. `SIGTRAP in static
+DebugCrashTest.crashNow()`, `DebugCrashTest.swift:43`. When a dSYM is missing,
+the issue lists the missing UUIDs.
+
+### Test crash reporting
+
+```sh
+bash scripts/test-crash-reporting.sh
+```
+
+This covers marker parsing (old and new format), loaded-image capture, payload
+building, the 10-file pending cap, upload keep/delete rules, and a real SIGSEGV
+in a child process. In `observerdemo` (Debug only), launch with
+`-APIObsLocalE2E -APIObsCrashTest` to send to the backend in the demo's
+git-ignored `APIObservability-Info.plist` and crash 3 s after launch. The
+**Crash test** button does the same crash.
 
 ## Run networking regression tests
 

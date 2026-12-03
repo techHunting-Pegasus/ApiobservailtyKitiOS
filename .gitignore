@@ -1,1 +1,4 @@
 /build/
+
+# Holds a project API key (read by scripts/run-dsym-upload)
+observerdemo/APIObservability-Info.plist

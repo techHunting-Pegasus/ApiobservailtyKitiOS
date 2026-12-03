@@ -45,6 +45,12 @@ public struct APIObservabilityConfiguration: Sendable {
     public let logintype: String?
     public let deviceId: String?
 
+    /// Master switch for the SDK's console output (request/response prints
+    /// and upload messages). The per-field `log*` flags still apply when on.
+    /// Set `false` in Release builds: printing bodies costs CPU and puts
+    /// data into device logs.
+    public let logToConsole: Bool
+
     public init(
         enabled: Bool = true,
         // Only console
@@ -61,23 +67,10 @@ public struct APIObservabilityConfiguration: Sendable {
         monitoringURL: URL? = nil,
         apikey: String = "",
         ignoredHosts: Set<String> = [],
-        sensitiveHeaders: Set<String> = [
-//            "authorization",
-//            "cookie",
-//            "set-cookie",
-//            "x-api-key",
-//            "api-key"
-        ],
-        sensitiveBodyKeys: Set<String> = [
-//            "password",
-//            "token",
-//            "access_token",
-//            "refresh_token",
-//            "authorization",
-//            "api_key",
-//            "apikey",
-//            "secret"
-        ],
+        // Masked by default so credentials never leave the device or reach
+        // the console unless the app explicitly passes a smaller set.
+        sensitiveHeaders: Set<String> = APIObservabilityConfiguration.defaultSensitiveHeaders,
+        sensitiveBodyKeys: Set<String> = APIObservabilityConfiguration.defaultSensitiveBodyKeys,
         appUserId:String? = nil,
         appUserEmail:String? = nil,
         logintype:String? = nil,
@@ -87,6 +80,7 @@ public struct APIObservabilityConfiguration: Sendable {
         uploadRequestBody: Bool = true,
         uploadResponseHeaders: Bool = true,
         uploadResponseBody: Bool = true,
+        logToConsole: Bool = true,
     ) {
         self.enabled = enabled
         self.logRequestHeaders = logRequestHeaders
@@ -111,5 +105,18 @@ public struct APIObservabilityConfiguration: Sendable {
         self.appUserEmail = appUserEmail
         self.logintype = logintype
         self.deviceId = deviceId
+        self.logToConsole = logToConsole
     }
+
+    /// Headers masked by default (compared case-insensitively).
+    public static let defaultSensitiveHeaders: Set<String> = [
+        "authorization", "proxy-authorization", "cookie", "set-cookie",
+        "x-api-key", "api-key", "x-auth-token", "x-access-token",
+    ]
+
+    /// JSON and form keys masked by default (compared case-insensitively).
+    public static let defaultSensitiveBodyKeys: Set<String> = [
+        "password", "token", "access_token", "refresh_token", "id_token",
+        "authorization", "api_key", "apikey", "secret", "client_secret",
+    ]
 }

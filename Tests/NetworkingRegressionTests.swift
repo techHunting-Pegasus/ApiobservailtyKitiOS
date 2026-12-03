@@ -31,6 +31,9 @@ enum NetworkingRegressionTests {
     static func main() throws {
         let root = CommandLine.arguments[1]
         let sdk = APIObservability.shared
+        // Logs are now saved to disk; start from an empty store so leftovers
+        // from an earlier run cannot change the counts below.
+        APIObservabilityStore.shared.removeAll()
         sdk.start(configuration: .init(
             uploadLogs: false,
             interval: 3600,

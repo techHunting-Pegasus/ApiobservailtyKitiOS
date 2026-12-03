@@ -35,6 +35,13 @@ struct ContentView: View {
             }
             .buttonStyle(.bordered)
 
+            #if DEBUG
+            Button("Crash test", role: .destructive) {
+                DebugCrashTest.crashNow()
+            }
+            .buttonStyle(.bordered)
+            #endif
+
             ScrollView {
                 Text(result)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -42,6 +49,23 @@ struct ContentView: View {
             }
             .frame(maxHeight: 300)
         }
+        .onAppear(perform: {
+            #if DEBUG
+            // Automated testing: `-APIObsTestAPI` presses "Test API" once at launch.
+            if ProcessInfo.processInfo.arguments.contains("-APIObsTestAPI") {
+                testAPI()
+            }
+            #endif
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: {
+                APIAnalytics.shared.logEvent("kya_haal_h", parameters: ["skdfgefberbu": "ergqer1", "prdfgdefvice": 9.99])
+                
+                APIAnalytics.shared.logEvent("no", parameters: ["skdfg6978967efberbu": "ergqe6789r1", "prdf67896789gdefvice": 9.99])
+                
+                
+                APIAnalytics.shared.logEvent("test1", parameters: ["werfer": "ergqtwetwetwer1", "prdfgertedefvice": 9.99])
+                
+            })
+        })
         .padding()
         .trackScreen("Home")
     }

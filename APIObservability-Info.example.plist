@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Copy to your app as APIObservability-Info.plist, fill in both values, and add
+  the file to the app target. It holds your project key: add it to .gitignore.
+  Read by scripts/run-dsym-upload to upload dSYMs automatically after each build.
+-->
+<plist version="1.0">
+<dict>
+	<key>API_KEY</key>
+	<string>YOUR_PROJECT_API_KEY</string>
+	<key>BASE_URL</key>
+	<string>https://api-observability-backend.onrender.com</string>
+</dict>
+</plist>

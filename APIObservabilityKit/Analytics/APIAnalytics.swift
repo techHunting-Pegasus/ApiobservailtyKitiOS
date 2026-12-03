@@ -10,6 +10,14 @@
 //
 //  UIKit screens are tracked automatically; SwiftUI screens use `.trackScreen("Home")`.
 //
+//  Automatic events (no code needed in the app):
+//      first_open, app_update, app_open, session_start, session_end, screen_view,
+//      screen_duration, user_engagement, app_background, app_crash.
+//  Manual error reporting: `logError(_:context:)` -> app_error.
+//
+//  Nothing in this file throws, force-unwraps or traps: a problem inside analytics
+//  drops the event and prints a message, it never stops the host app.
+//
 
 import Foundation
 #if canImport(UIKit)
@@ -44,9 +52,16 @@ public final class APIAnalytics: @unchecked Sendable {
     private let uploader = AnalyticsUploader()
     private var isUploading = false
     private var flushTimer: DispatchSourceTimer?
+
+    // Session
     private var sessionId = AnalyticsFormat.newId()
+    private var sessionStartedAt = Date()
     private var backgroundedAt: Date?
-    private var lastScreen: (name: String, date: Date)?
+
+    // Foreground time (user_engagement) and the screen on display (screen_duration).
+    private var foregroundSince: Date?
+    private var currentScreen: (name: String, screenClass: String, loggedAt: Date)?
+    private var screenVisibleSince: Date?
 
     private init() {}
 
@@ -55,6 +70,12 @@ public final class APIAnalytics: @unchecked Sendable {
     /// Starts analytics. Call once at launch. Later calls are ignored.
     @MainActor
     public func start(configuration: APIAnalyticsConfiguration) {
+        #if canImport(UIKit)
+        let isInBackground = UIApplication.shared.applicationState == .background
+        #else
+        let isInBackground = false
+        #endif
+
         let context = Context(
             anonymousId: Self.persistentId(forKey: "anonymousId"),
             debugDevice: .init(
@@ -75,9 +96,21 @@ public final class APIAnalytics: @unchecked Sendable {
         }
         guard !alreadyStarted else { return }
 
+        // Read the crash left by the previous run before our handlers are installed.
+        let markerURL = AnalyticsCrashReporter.markerURL(in: Self.supportDirectory)
+        let crash = configuration.autoTrackCrashes
+            ? AnalyticsCrashReporter.takePendingReport(markerURL: markerURL)
+            : nil
+        if configuration.autoTrackCrashes {
+            try? FileManager.default.createDirectory(
+                at: Self.supportDirectory, withIntermediateDirectories: true
+            )
+            AnalyticsCrashReporter.install(markerURL: markerURL)
+        }
+
         queue.async {
             self.startFlushTimer(interval: configuration.flushInterval)
-            self.enqueue("session_start", type: .session)
+            self.handleLaunch(previousCrash: crash, launchedInBackground: isInBackground)
         }
 
         #if canImport(UIKit)
@@ -99,17 +132,37 @@ public final class APIAnalytics: @unchecked Sendable {
         queue.async { self.enqueue(name, type: .custom, properties: properties) }
     }
 
+    /// Logs a handled error as `app_error`, e.g. from a `catch` block.
+    public func logError(_ error: Error, context: String? = nil) {
+        let nsError = error as NSError
+        var properties: [String: AnalyticsValue] = [
+            "error_domain": .string(Self.truncate(nsError.domain, 100)),
+            "error_code": .int(nsError.code),
+            "error_description": .string(Self.truncate(error.localizedDescription, 200)),
+        ]
+        if let context {
+            properties["context"] = .string(Self.truncate(context, 100))
+        }
+        queue.async { self.enqueue("app_error", type: .custom, properties: properties) }
+    }
+
     /// Logs a `screen_view`. Called automatically for UIKit and by `.trackScreen(_:)`.
     public func logScreen(_ name: String, screenClass: String? = nil) {
         queue.async {
+            let now = Date()
             // The same screen reported twice in a row (e.g. by UIKit and SwiftUI) counts once.
-            if let last = self.lastScreen, last.name == name, Date().timeIntervalSince(last.date) < 1 {
+            if let current = self.currentScreen, current.name == name,
+               now.timeIntervalSince(current.loggedAt) < 1 {
                 return
             }
-            self.lastScreen = (name, Date())
+            self.closeCurrentScreen(at: now)
+            let screenClass = screenClass ?? name
+            self.currentScreen = (name, screenClass, now)
+            // Time only counts while the app is in the foreground.
+            self.screenVisibleSince = self.foregroundSince == nil ? nil : now
             self.enqueue("screen_view", type: .screenView, properties: [
                 "screen_name": .string(name),
-                "screen_class": .string(screenClass ?? name),
+                "screen_class": .string(screenClass),
             ])
         }
     }
@@ -137,7 +190,9 @@ public final class APIAnalytics: @unchecked Sendable {
     private func enqueue(
         _ name: String,
         type: EventType,
-        properties: [String: AnalyticsValue] = [:]
+        properties: [String: AnalyticsValue] = [:],
+        date: Date = Date(),
+        sessionId sessionIdOverride: String? = nil
     ) {
         guard let context else {
             print("APIAnalytics: call start(configuration:) before logging \"\(name)\"")
@@ -148,8 +203,8 @@ public final class APIAnalytics: @unchecked Sendable {
             name: name,
             type: type.rawValue,
             properties: properties,
-            timestamp: AnalyticsFormat.timestamp(),
-            sessionId: sessionId,
+            timestamp: AnalyticsFormat.timestamp(date),
+            sessionId: sessionIdOverride ?? sessionId,
             anonymousId: context.anonymousId,
             platform: "ios",
             appVersion: context.appVersion,
@@ -190,8 +245,11 @@ public final class APIAnalytics: @unchecked Sendable {
         uploader.send(batch, to: configuration.endpoint, apiKey: configuration.apiKey) { outcome in
             self.queue.async {
                 self.isUploading = false
-                guard outcome == .done else { return } // The next timer tick retries.
+                if case .retryLater = outcome { return } // The next timer tick retries.
                 self.store.remove(eventIds: Set(events.map(\.eventId)))
+                if case .accepted(let status) = outcome, configuration.logUploads {
+                    Self.printUpload(events, status: status, debug: batch.debug)
+                }
                 self.flush(force: force)
             }
         }
@@ -200,12 +258,111 @@ public final class APIAnalytics: @unchecked Sendable {
     private func startFlushTimer(interval: TimeInterval) {
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + interval, repeating: interval)
-        timer.setEventHandler { self.flush(force: true) }
+        timer.setEventHandler {
+            // While in the foreground, keep the "last seen" time fresh so a session that
+            // ends in a crash or kill still gets a close-to-real session_end next launch.
+            if self.foregroundSince != nil {
+                self.persistSession(lastActive: Date())
+            }
+            self.flush(force: true)
+        }
         timer.resume()
         flushTimer = timer
     }
 
-    // MARK: - Session
+    // MARK: - Launch
+
+    /// Runs once on the queue: reports what the previous run left behind, then the
+    /// launch events (`first_open`, `app_update`, `session_start`, `app_open`).
+    private func handleLaunch(previousCrash: AnalyticsCrashReporter.Report?, launchedInBackground: Bool) {
+        let now = Date()
+
+        // 1. The previous run: crash and/or a session that never got a session_end.
+        let previous = loadPersistedSession()
+        clearPersistedSession()
+        let previousEnd = previous?.lastActive ?? now
+        if let crash = previousCrash {
+            enqueue(
+                "app_crash", type: .custom, properties: crash.properties,
+                date: previousEnd, sessionId: previous?.id
+            )
+        }
+        handleCrashReports(previousCrash: previousCrash)
+        if let previous {
+            enqueue(
+                "session_end", type: .session,
+                properties: [
+                    "duration_ms": .int(Self.milliseconds(from: previous.start, to: previous.lastActive)),
+                    "reason": .string(previousCrash == nil ? "app_closed" : "crash"),
+                ],
+                date: previous.lastActive, sessionId: previous.id
+            )
+        }
+
+        // 2. Install and update.
+        let defaults = UserDefaults.standard
+        let firstOpenKey = Self.defaultsKey("firstOpenLogged")
+        let versionKey = Self.defaultsKey("lastAppVersion")
+        let currentVersion = context?.appVersion ?? "Unknown"
+        let lastVersion = defaults.string(forKey: versionKey)
+
+        if !defaults.bool(forKey: firstOpenKey) {
+            defaults.set(true, forKey: firstOpenKey)
+            enqueue("first_open", type: .custom)
+        } else if let lastVersion, lastVersion != currentVersion {
+            enqueue("app_update", type: .custom, properties: [
+                "previous_app_version": .string(lastVersion),
+                "app_version": .string(currentVersion),
+            ])
+        }
+        defaults.set(currentVersion, forKey: versionKey)
+
+        // 3. A new session.
+        sessionId = AnalyticsFormat.newId()
+        sessionStartedAt = now
+        persistSession(lastActive: now)
+        enqueue("session_start", type: .session)
+
+        if launchedInBackground {
+            // Launched by the system (push, background fetch): not a user-visible open yet.
+            backgroundedAt = now
+        } else {
+            foregroundSince = now
+            enqueue("app_open", type: .custom, properties: ["source": .string("launch")])
+        }
+    }
+
+    // MARK: - Crash reports
+
+    /// Sends the full crash report (stack + loaded binaries) next to `app_crash`, and
+    /// saves this launch's context for a crash that may happen during this run.
+    /// Runs on `queue`, so walking the loaded images never touches the main thread.
+    private func handleCrashReports(previousCrash: AnalyticsCrashReporter.Report?) {
+        guard let configuration, configuration.autoTrackCrashes, let context else { return }
+
+        // The crash belongs to the previous launch, so it goes with that launch's context.
+        // Read it before this launch overwrites the file.
+        let contextURL = CrashContext.fileURL(in: Self.supportDirectory)
+        let crashedLaunchContext = CrashContext.load(from: contextURL)
+        CrashContext.current().save(to: contextURL)
+
+        let store = PendingCrashStore(supportDirectory: Self.supportDirectory)
+        if let crash = previousCrash, let payload = CrashReportPayload.make(
+            report: crash, context: crashedLaunchContext,
+            anonymousId: context.anonymousId, isDebug: debug
+        ) {
+            store.save(payload)
+        }
+
+        guard let url = CrashReportUploader.crashesURL(analyticsEndpoint: configuration.endpoint) else {
+            APIObservabilityLogger.log("APIAnalytics: no crash endpoint for \(configuration.endpoint), crash reports not sent")
+            return
+        }
+        // Also retries reports a previous launch could not send.
+        CrashReportUploader().uploadPending(from: store, to: url, apiKey: configuration.apiKey)
+    }
+
+    // MARK: - Lifecycle
 
     #if canImport(UIKit)
     private func observeAppLifecycle() {
@@ -214,39 +371,168 @@ public final class APIAnalytics: @unchecked Sendable {
         center.addObserver(
             forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil
         ) { _ in
-            self.queue.async {
-                self.backgroundedAt = Date()
-                self.flush(force: true)
-            }
+            self.queue.async { self.handleDidEnterBackground() }
         }
 
         center.addObserver(
             forName: UIApplication.willEnterForegroundNotification, object: nil, queue: nil
         ) { _ in
-            self.queue.async {
-                guard let backgroundedAt = self.backgroundedAt, let configuration = self.configuration else {
-                    return
-                }
-                self.backgroundedAt = nil
-                if Date().timeIntervalSince(backgroundedAt) >= configuration.sessionTimeout {
-                    self.sessionId = AnalyticsFormat.newId()
-                    self.enqueue("session_start", type: .session)
-                }
-            }
+            self.queue.async { self.handleWillEnterForeground() }
         }
     }
     #endif
 
+    private func handleDidEnterBackground() {
+        guard configuration != nil else { return }
+        let now = Date()
+        backgroundedAt = now
+
+        closeCurrentScreen(at: now)
+
+        var foregroundMs = 0
+        if let foregroundSince {
+            foregroundMs = Self.milliseconds(from: foregroundSince, to: now)
+            self.foregroundSince = nil
+            if foregroundMs > 0 {
+                enqueue("user_engagement", type: .custom, properties: [
+                    "engagement_time_ms": .int(foregroundMs),
+                ])
+            }
+        }
+        enqueue("app_background", type: .custom, properties: [
+            "foreground_duration_ms": .int(foregroundMs),
+            "session_duration_ms": .int(Self.milliseconds(from: sessionStartedAt, to: now)),
+        ])
+
+        persistSession(lastActive: now)
+        flush(force: true)
+    }
+
+    private func handleWillEnterForeground() {
+        guard let configuration else { return }
+        let now = Date()
+
+        if let backgroundedAt, now.timeIntervalSince(backgroundedAt) >= configuration.sessionTimeout {
+            // Away too long: the old session ended when the app went to the background.
+            enqueue(
+                "session_end", type: .session,
+                properties: [
+                    "duration_ms": .int(Self.milliseconds(from: sessionStartedAt, to: backgroundedAt)),
+                    "reason": .string("timeout"),
+                ],
+                date: backgroundedAt, sessionId: sessionId
+            )
+            sessionId = AnalyticsFormat.newId()
+            sessionStartedAt = now
+            enqueue("session_start", type: .session)
+        }
+        backgroundedAt = nil
+
+        foregroundSince = now
+        if currentScreen != nil {
+            screenVisibleSince = now
+        }
+        persistSession(lastActive: now)
+        enqueue("app_open", type: .custom, properties: ["source": .string("foreground")])
+    }
+
+    /// Logs `screen_duration` for the screen on display, if it was visible.
+    private func closeCurrentScreen(at now: Date) {
+        guard let screen = currentScreen, let since = screenVisibleSince else { return }
+        screenVisibleSince = nil
+        let duration = Self.milliseconds(from: since, to: now)
+        guard duration > 0 else { return }
+        enqueue("screen_duration", type: .custom, properties: [
+            "screen_name": .string(screen.name),
+            "screen_class": .string(screen.screenClass),
+            "duration_ms": .int(duration),
+        ])
+    }
+
+    // MARK: - Session persistence
+
+    private struct PersistedSession {
+        let id: String
+        let start: Date
+        let lastActive: Date
+    }
+
+    /// Saved so a session that ends without a `session_end` (crash, kill) can be closed
+    /// on the next launch.
+    private func persistSession(lastActive: Date) {
+        UserDefaults.standard.set(
+            [
+                "id": sessionId,
+                "start": sessionStartedAt.timeIntervalSince1970,
+                "last": lastActive.timeIntervalSince1970,
+            ] as [String: Any],
+            forKey: Self.defaultsKey("activeSession")
+        )
+    }
+
+    private func loadPersistedSession() -> PersistedSession? {
+        guard
+            let stored = UserDefaults.standard.dictionary(forKey: Self.defaultsKey("activeSession")),
+            let id = stored["id"] as? String,
+            let start = stored["start"] as? Double,
+            let last = stored["last"] as? Double,
+            start.isFinite, last.isFinite
+        else {
+            return nil
+        }
+        return PersistedSession(
+            id: id,
+            start: Date(timeIntervalSince1970: start),
+            lastActive: Date(timeIntervalSince1970: max(start, last))
+        )
+    }
+
+    private func clearPersistedSession() {
+        UserDefaults.standard.removeObject(forKey: Self.defaultsKey("activeSession"))
+    }
+
     // MARK: - Helpers
 
+    private static func defaultsKey(_ key: String) -> String {
+        "com.apiobservability.analytics.\(key)"
+    }
+
     private static func persistentId(forKey key: String) -> String {
-        let defaultsKey = "com.apiobservability.analytics.\(key)"
+        let defaultsKey = defaultsKey(key)
         if let id = UserDefaults.standard.string(forKey: defaultsKey) {
             return id
         }
         let id = AnalyticsFormat.newId()
         UserDefaults.standard.set(id, forKey: defaultsKey)
         return id
+    }
+
+    private static var supportDirectory: URL {
+        AnalyticsEventStore.defaultFileURL.deletingLastPathComponent()
+    }
+
+    /// Whole milliseconds between two dates; never negative.
+    private static func milliseconds(from start: Date, to end: Date) -> Int {
+        let value = (end.timeIntervalSince(start) * 1000).rounded()
+        guard value.isFinite, value > 0 else { return 0 }
+        return value >= Double(Int.max) ? Int.max : Int(value)
+    }
+
+    /// Console summary of an accepted upload: how many events, which, and their properties.
+    private static func printUpload(_ events: [AnalyticsEvent], status: Int, debug: Bool) {
+        var lines = ["APIAnalytics ✅ uploaded \(events.count) event(s) (HTTP \(status), debug: \(debug))"]
+        for event in events {
+            let properties = event.properties
+                .sorted { $0.key < $1.key }
+                .map { "\($0.key): \($0.value)" }
+                .joined(separator: ", ")
+            lines.append("  • \(event.name) {\(properties)}")
+        }
+        print(lines.joined(separator: "\n"))
+    }
+
+    private static func truncate(_ text: String, _ limit: Int) -> String {
+        String(text.prefix(limit))
     }
 
     private static func isValidName(_ name: String) -> Bool {

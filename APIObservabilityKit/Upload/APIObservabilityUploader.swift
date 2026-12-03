@@ -30,6 +30,12 @@ final class APIObservabilityUploader {
     private var uploadRequested = false
     private var inFlightLogCount = 0
     private var monitoringURL: URL?
+
+    // Exponential backoff after failed uploads (network error, 408, 429,
+    // 5xx). Before, a failing server was retried every interval forever.
+    private var consecutiveFailures = 0
+    private var retryNotBefore: Date?
+    private static let maxBackoffSeconds: Double = 300
     
     private let queue =
     DispatchQueue(
@@ -68,6 +74,12 @@ final class APIObservabilityUploader {
     }
 
     private func startNextUploadIfNeeded() {
+        if let retryNotBefore, Date() < retryNotBefore {
+            // Still backing off; the next timer tick after this time retries.
+            uploadRequested = false
+            return
+        }
+
         guard
             !isUploading,
             uploadRequested,
@@ -175,9 +187,14 @@ final class APIObservabilityUploader {
             
             request.httpBody = try encoder.encode(payload)
         } catch {
-            
-            finishUpload()
-            
+            // Encoding the same logs again would fail again: drop them.
+            APIObservabilityLogger.log(
+                "APIObservability: could not encode logs, dropped: \(error.localizedDescription)"
+            )
+            APIObservabilityStore.shared.remove(
+                requestIds: Set(logs.map(\.requestId))
+            )
+            finishUpload(outcome: .delivered)
             return
         }
         
@@ -189,21 +206,20 @@ final class APIObservabilityUploader {
             // MARK: - Network Error
             
             guard error == nil else {
-                print(
-                    "APIObservability Upload Failed:",
-                    error?.localizedDescription ?? "Unknown error"
+                APIObservabilityLogger.log(
+                    "APIObservability Upload Failed: \(error?.localizedDescription ?? "Unknown error"), will retry"
                 )
-                self?.finishUpload()
+                self?.finishUpload(outcome: .retryLater)
                 return
             }
             
             // MARK: - HTTP Response
             
             guard let httpResponse = response as? HTTPURLResponse else {
-                print(
-                    "APIObservability Upload Failed: Invalid HTTP response"
+                APIObservabilityLogger.log(
+                    "APIObservability Upload Failed: Invalid HTTP response, will retry"
                 )
-                self?.finishUpload()
+                self?.finishUpload(outcome: .retryLater)
                 return
             }
             
@@ -213,19 +229,30 @@ final class APIObservabilityUploader {
                 httpResponse.statusCode
             ) else {
                 
-                print(
-                    "APIObservability Upload Failed. Status Code:",
-                    httpResponse.statusCode
-                )
-                self?.finishUpload()
+                let status = httpResponse.statusCode
+                if Self.shouldRetry(status: status) {
+                    APIObservabilityLogger.log(
+                        "APIObservability Upload Failed. Status Code: \(status), will retry"
+                    )
+                    self?.finishUpload(outcome: .retryLater)
+                } else {
+                    // 4xx (bad key, invalid payload) would fail forever:
+                    // drop this batch, like the analytics uploader does.
+                    APIObservabilityLogger.log(
+                        "APIObservability Upload Rejected. Status Code: \(status), \(logs.count) log(s) dropped"
+                    )
+                    APIObservabilityStore.shared.remove(
+                        requestIds: Set(logs.map(\.requestId))
+                    )
+                    self?.finishUpload(outcome: .delivered)
+                }
                 return
             }
             
             // MARK: - Success
             
-            print(
-                "APIObservability Upload Successful. Status Code:",
-                httpResponse.statusCode
+            APIObservabilityLogger.log(
+                "APIObservability Upload Successful. Status Code: \(httpResponse.statusCode)"
             )
             
             APIObservabilityStore.shared.remove(
@@ -233,15 +260,36 @@ final class APIObservabilityUploader {
                     logs.map(\.requestId)
                 )
             )
-            self?.finishUpload(shouldDrain: true)
+            self?.finishUpload(outcome: .delivered)
 
         }.resume()
         
         
     }
     
-    private func finishUpload(shouldDrain: Bool = false) {
-        
+    enum UploadOutcome {
+        /// Accepted (2xx) or permanently rejected (4xx): the batch is gone.
+        case delivered
+        /// Network error, 408, 429 or 5xx: keep the logs and back off.
+        case retryLater
+    }
+
+    /// 408, 429 and 5xx are temporary; other non-2xx codes are permanent.
+    static func shouldRetry(status: Int) -> Bool {
+        status == 408 || status == 429 || status >= 500
+    }
+
+    /// Seconds to wait after `failures` failed uploads in a row: the upload
+    /// interval doubled per failure, capped at 5 minutes, with ±20% jitter so
+    /// many devices do not retry at the same moment.
+    static func backoffDelay(failures: Int, interval: Double) -> Double {
+        let base = max(1, interval) * pow(2, Double(max(0, failures - 1)))
+        let capped = min(base, maxBackoffSeconds)
+        return capped * Double.random(in: 0.8...1.2)
+    }
+
+    private func finishUpload(outcome: UploadOutcome) {
+
         queue.async { [weak self] in
             guard let self else {
                 return
@@ -250,13 +298,25 @@ final class APIObservabilityUploader {
             self.isUploading = false
             self.inFlightLogCount = 0
 
-            if shouldDrain {
+            switch outcome {
+            case .delivered:
+                self.consecutiveFailures = 0
+                self.retryNotBefore = nil
                 let batchSize =
                     APIObservability.shared.configuration?.batchSize ?? 20
                 let pendingLogs =
                     APIObservabilityStore.shared.pendingLogs(limit: batchSize)
                 self.uploadRequested = self.uploadRequested
                     || pendingLogs.count == batchSize
+            case .retryLater:
+                self.consecutiveFailures += 1
+                let interval =
+                    APIObservability.shared.configuration?.interval ?? 10
+                let delay = Self.backoffDelay(
+                    failures: self.consecutiveFailures,
+                    interval: interval
+                )
+                self.retryNotBefore = Date().addingTimeInterval(delay)
             }
 
             self.startNextUploadIfNeeded()

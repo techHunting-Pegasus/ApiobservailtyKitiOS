@@ -1,0 +1,93 @@
+#!/bin/bash
+#
+# Automatic dSYM upload, like Crashlytics' `run` script. Add ONE line as the last
+# Run Script build phase of the app target:
+#
+#     "${SRCROOT}/path/to/ApiobservailtyKitiOS/scripts/run-dsym-upload"
+#
+# What it does on every build:
+#   1. Reads API_KEY and BASE_URL from the app's APIObservability-Info.plist
+#      (env APIOBS_API_KEY / APIOBS_URL override them).
+#   2. Does nothing for configurations that make no dSYM (Debug by default).
+#   3. Starts the upload in the BACKGROUND and returns at once, so the build is
+#      never slowed down or failed by it. Output goes to a log file.
+#   4. The upload waits (up to 30 s) for Xcode to finish writing the dSYM, uploads
+#      every .dSYM in the folder (app + embedded frameworks), and skips UUIDs that
+#      were already uploaded to the same backend.
+#
+# It always exits 0: a missing plist or key is a build warning, never an error.
+
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PLIST_NAME="APIObservability-Info.plist"
+LOG_DIR="$HOME/Library/Logs/APIObservability"
+CACHE_FILE="$HOME/Library/Caches/APIObservability/uploaded-dsym-uuids"
+WAIT_SECONDS=30
+
+# Finds the plist: first in the built app (it is a bundle resource), then in the sources.
+find_plist() {
+    local built="${BUILT_PRODUCTS_DIR:-}/${UNLOCALIZED_RESOURCES_FOLDER_PATH:-}/$PLIST_NAME"
+    if [ -f "$built" ]; then echo "$built"; return; fi
+    if [ -n "${SRCROOT:-}" ]; then
+        find "$SRCROOT" -maxdepth 4 -name "$PLIST_NAME" \
+            -not -path "*/build/*" -not -path "*/DerivedData/*" 2>/dev/null | head -n 1
+    fi
+}
+
+# Prints one value of the plist, empty if missing.
+plist_value() {
+    /usr/libexec/PlistBuddy -c "Print :$2" "$1" 2>/dev/null
+}
+
+# Folder with the dSYMs: an archive's dSYMs folder, otherwise the build's dSYM folder.
+dsym_folder() {
+    if [ -n "${ARCHIVE_DSYMS_PATH:-}" ]; then echo "$ARCHIVE_DSYMS_PATH"
+    else echo "${DWARF_DSYM_FOLDER_PATH:-}"
+    fi
+}
+
+main() {
+    if [ "${DEBUG_INFORMATION_FORMAT:-}" != "dwarf-with-dsym" ]; then
+        echo "note: APIObservability: no dSYM for ${CONFIGURATION:-this configuration} (DEBUG_INFORMATION_FORMAT=${DEBUG_INFORMATION_FORMAT:-unset}), nothing to upload"
+        exit 0
+    fi
+
+    local plist api_key url
+    plist="$(find_plist)"
+    api_key="${APIOBS_API_KEY:-}"
+    url="${APIOBS_URL:-}"
+    if [ -n "$plist" ]; then
+        api_key="${api_key:-$(plist_value "$plist" API_KEY)}"
+        url="${url:-$(plist_value "$plist" BASE_URL)}"
+    fi
+    if [ -z "$api_key" ] || [ -z "$url" ]; then
+        echo "warning: APIObservability: $PLIST_NAME with API_KEY and BASE_URL not found, dSYMs not uploaded (crash stacks will show addresses only)"
+        exit 0
+    fi
+
+    local folder main_dsym log_file
+    folder="$(dsym_folder)"
+    main_dsym="$folder/${DWARF_DSYM_FILE_NAME:-}"
+    mkdir -p "$LOG_DIR" 2>/dev/null
+    log_file="$LOG_DIR/dsym-upload.log"
+
+    # Detached: Xcode does not wait for it. The key goes through the environment,
+    # not the command line, so it never shows up in `ps` or the build log.
+    APIOBS_API_KEY="$api_key" nohup bash -c '
+        main_dsym="$1"; shift
+        for _ in $(seq 1 '"$WAIT_SECONDS"'); do
+            [ -d "$main_dsym/Contents/Resources/DWARF" ] && break
+            sleep 1
+        done
+        echo "=== $(date "+%Y-%m-%d %H:%M:%S") ${PRODUCT_NAME:-app} (${CONFIGURATION:-})"
+        "$@"
+    ' run-dsym-upload "$main_dsym" \
+        "$SCRIPT_DIR/upload-dsyms.sh" --url "$url" --path "$folder" --cache "$CACHE_FILE" \
+        >> "$log_file" 2>&1 < /dev/null &
+
+    echo "APIObservability: uploading dSYMs from $folder in the background, log: $log_file"
+    exit 0
+}
+
+main "$@"

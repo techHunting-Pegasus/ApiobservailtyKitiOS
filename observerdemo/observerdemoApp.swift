@@ -32,7 +32,12 @@ struct observerdemoApp: App {
 ////                            string:
 ////                            "http://10.0.1.43:3000/api/v1/monitoring/logs"
 ////                        ),
-                    apikey: "obs_e35c2e027aee60948f8bd329613a454479be3c6d86aa3e0c78b4966ed800be7f",
+                    // Local backend (this Mac). Remove this line to send logs to production (Render).
+//                    monitoringURL: URL(string: "http://10.0.1.130:3001/api/v1/monitoring/logs"),
+                    // Production key (backend on Render): switch back to use production.
+                    // apikey: "obs_e35c2e027aee60948f8bd329613a454479be3c6d86aa3e0c78b4966ed800be7f",
+                    // Local backend project "multitv.observerdemo" (http://10.0.1.130:3001).
+                    apikey: "obs_bcbb13e57b33cf719caf40ffa21e743fd88c9bbd220dacb4002a8c0df2359dc6",
                     appUserId: "usewf",
                     appUserEmail: "ew@gmail.com",
                     logintype:"guest",
@@ -45,13 +50,27 @@ struct observerdemoApp: App {
                 )
         )
 
-        APIAnalytics.shared.start(
-            configuration: APIAnalyticsConfiguration(
-                apiKey: "obs_e35c2e027aee60948f8bd329613a454479be3c6d86aa3e0c78b4966ed800be7f",
-                debug: true,
-                debugDeviceName: "Demo iPhone"
+        var analyticsConfiguration = APIAnalyticsConfiguration(
+                // Production key (backend on Render): switch back to use production.
+                // apiKey: "obs_e35c2e027aee60948f8bd329613a454479be3c6d86aa3e0c78b4966ed800be7f",
+                // Local backend project "multitv.observerdemo".
+                apiKey: "obs_bcbb13e57b33cf719caf40ffa21e743fd88c9bbd220dacb4002a8c0df2359dc6",
+//                endpoint: URL(string: "http://10.0.1.130:3001/api/v1/analytics/events")!,
+                debug: false,
+                debugDeviceName: "ishpreet iPhone",
+                
             )
-        )
+        #if DEBUG
+        // Local end-to-end crash test (see DebugCrashTest.swift); normal runs are unchanged.
+        if let local = DebugCrashTest.localAnalyticsSettings() {
+            analyticsConfiguration.apiKey = local.apiKey
+            analyticsConfiguration.endpoint = local.endpoint
+        }
+        #endif
+        APIAnalytics.shared.start(configuration: analyticsConfiguration)
+        #if DEBUG
+        DebugCrashTest.crashIfRequested()
+        #endif
     }
     
     var body: some Scene {
