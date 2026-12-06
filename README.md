@@ -356,6 +356,74 @@ buttons **Leak a screen**, **Burn CPU 5 s**, **Allocate 300 MB** and **Block mai
 create each problem; launching with `-APIObsLocalE2E -APIObsPerfTest` runs all four
 automatically against the local backend.
 
+## Source code snippets and AI fix suggestions (optional)
+
+With the app's source uploaded, the dashboard shows the lines around each crash
+or performance problem, and an "Explain and suggest a fix" button. Source
+upload is **off** until you turn on **Upload source code at archive** in the
+project's Settings.
+
+Add it as an Archive post-action (the dSYM upload above keeps running as it is):
+Edit Scheme → Archive → Post-actions → New Run Script Action, "Provide build
+settings from" = your app:
+
+```sh
+mkdir -p "$HOME/Library/Logs/APIObservability"
+"${SRCROOT}/path/to/ApiobservailtyKitiOS/scripts/upload-source.sh" > "$HOME/Library/Logs/APIObservability/source-upload.log" 2>&1
+```
+
+Or by hand: `scripts/upload-source.sh --archive MyApp.xcarchive --src /path/to/MyApp`
+(`--dsym <.dSYM>` instead of `--archive` for a single build). It reads `API_KEY`
+and `BASE_URL` from `APIObservability-Info.plist`, like `run-dsym-upload`.
+
+**Debug / simulator builds:** `run-dsym-upload` also uploads the source for every
+ordinary build that makes a dSYM (not Archive, which uses the post-action), in
+the same background job, so simulator crashes show code too. Log:
+`~/Library/Logs/APIObservability/source-upload.log`. If a crash's build has no
+uploaded source, the dashboard shows the latest uploaded build's file instead,
+labelled "Source from another build, may differ".
+
+- **Sent**: only `.swift .m .mm .h .c .cpp` files under SRCROOT, linked to the
+  build's dSYM UUIDs. Files the server already has (same sha256) are not sent again.
+- **Never sent**: `Pods`, `Carthage`, `.build`, `DerivedData`, `build`, test
+  folders (`*Tests`), `.git`, `node_modules`, plists, xcconfigs, `.env*`, keys,
+  and anything matching a line of `SRCROOT/.obsignore` (globs, e.g. `Generated/`).
+- **Secret scan**: a file with a private key block, a hard-coded
+  key/secret/token/password string, or a 32+ character hex/base64 literal is
+  skipped, and the reason is printed.
+- It always exits 0 (an archive never fails because of it); on failure it
+  prints a warning and how to run it again.
+
+Test it (local recording server, no network): `bash scripts/test-upload-source.sh`.
+
+## Release Monitor (automatic on every Archive)
+
+Every Xcode **Archive** shows up on the project's **Releases** page in the
+dashboard with the app version and build number, the last git commit (hash,
+message, date and time), its author's name and email, the branch, and whether
+there were uncommitted changes. Each release also shows how many crash and
+performance reports came from that exact version and build.
+
+**Setup: none.** `run-dsym-upload` (the Run Script phase from the dSYM section)
+calls `scripts/report-release.sh` in its background job when `ACTION=install`
+(Archive). Ordinary builds and Runs are not reported. Log:
+`~/Library/Logs/APIObservability/release.log`.
+
+Or by hand / from CI: `scripts/report-release.sh --archive MyApp.xcarchive --src /path/to/MyApp`
+(`--version 1.2.0 --build 45` when there is no archive).
+
+- **Same version and build archived again** updates the one entry: the newest
+  commit wins, build UUIDs are merged, and "archived N times" goes up.
+- **No git** (or no commit yet): the release is still saved with version and build.
+- **Detached HEAD on CI**: the branch comes from `GITHUB_HEAD_REF`,
+  `GITHUB_REF_NAME`, `CI_COMMIT_REF_NAME`, `BITRISE_GIT_BRANCH` or `CI_BRANCH`.
+- **Privacy**: the author email is personal data. Turn off **Record commit
+  author email** in the project's Settings and the server drops it before saving.
+- It always exits 0 (an archive never fails because of it); on failure it
+  retries 3 times, then prints a warning and how to run it again.
+
+Test it (local recording server, no network): `bash scripts/test-report-release.sh`.
+
 ## Run networking regression tests
 
 ```sh

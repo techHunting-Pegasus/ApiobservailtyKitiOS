@@ -14,6 +14,12 @@
 #   4. The upload waits (up to 30 s) for Xcode to finish writing the dSYM, uploads
 #      every .dSYM in the folder (app + embedded frameworks), and skips UUIDs that
 #      were already uploaded to the same backend.
+#   5. On ordinary builds (Debug / Run, not Archive) it then uploads the source code
+#      for the same build UUIDs, so crashes from simulator runs show code too.
+#      The backend refuses it (a log line, nothing more) unless "Upload source code
+#      at archive" is on in project Settings. Archives use the scheme's post-action.
+#   6. On Archive it also reports the release (version, build, last git commit) to
+#      the dashboard's Release Monitor with report-release.sh. Log: release.log.
 #
 # It always exits 0: a missing plist or key is a build warning, never an error.
 
@@ -72,9 +78,18 @@ main() {
     mkdir -p "$LOG_DIR" 2>/dev/null
     log_file="$LOG_DIR/dsym-upload.log"
 
+    # Archive (ACTION=install) uploads source from the scheme's post-action instead.
+    # An empty source folder means "skip the source upload".
+    local source_root="" release_root=""
+    if [ "${ACTION:-build}" != "install" ]; then source_root="${SRCROOT:-}"; fi
+    # Only archives are releases; ordinary builds are not reported.
+    if [ "${ACTION:-build}" = "install" ]; then release_root="${SRCROOT:-}"; fi
+
     # Detached: Xcode does not wait for it. The key goes through the environment,
     # not the command line, so it never shows up in `ps` or the build log.
-    APIOBS_API_KEY="$api_key" nohup bash -c '
+    APIOBS_API_KEY="$api_key" APIOBS_URL="$url" APIOBS_SOURCE_ROOT="$source_root" APIOBS_RELEASE_ROOT="$release_root" \
+    APIOBS_SCRIPT_DIR="$SCRIPT_DIR" APIOBS_DSYM_FOLDER="$folder" APIOBS_LOG_DIR="$LOG_DIR" \
+    nohup bash -c '
         main_dsym="$1"; shift
         for _ in $(seq 1 '"$WAIT_SECONDS"'); do
             [ -d "$main_dsym/Contents/Resources/DWARF" ] && break
@@ -82,6 +97,14 @@ main() {
         done
         echo "=== $(date "+%Y-%m-%d %H:%M:%S") ${PRODUCT_NAME:-app} (${CONFIGURATION:-})"
         "$@"
+        if [ -n "$APIOBS_SOURCE_ROOT" ]; then
+            "$APIOBS_SCRIPT_DIR/upload-source.sh" --dsym "$APIOBS_DSYM_FOLDER" --src "$APIOBS_SOURCE_ROOT" \
+                --url "$APIOBS_URL" >> "$APIOBS_LOG_DIR/source-upload.log" 2>&1
+        fi
+        if [ -n "$APIOBS_RELEASE_ROOT" ]; then
+            "$APIOBS_SCRIPT_DIR/report-release.sh" --dsym "$APIOBS_DSYM_FOLDER" --src "$APIOBS_RELEASE_ROOT" \
+                --url "$APIOBS_URL" >> "$APIOBS_LOG_DIR/release.log" 2>&1
+        fi
     ' run-dsym-upload "$main_dsym" \
         "$SCRIPT_DIR/upload-dsyms.sh" --url "$url" --path "$folder" --cache "$CACHE_FILE" \
         >> "$log_file" 2>&1 < /dev/null &
