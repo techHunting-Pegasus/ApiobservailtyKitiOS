@@ -1,5 +1,23 @@
 # APIObservabilityKit
 
+## Install
+
+**Swift Package Manager (recommended):** in Xcode choose File > Add Package
+Dependencies, enter `https://github.com/techHunting-Pegasus/ApiobservailtyKitiOS`,
+pick branch `main`, and add the `APIObservabilityKit` library to your app target.
+A local copy of this folder works too (Add Local...). Requires iOS 17.6+.
+
+With SPM, the dSYM Run Script line becomes:
+
+```sh
+"${BUILD_DIR%/Build/*}/SourcePackages/checkouts/ApiobservailtyKitiOS/scripts/run-dsym-upload"
+```
+
+**XCFramework:** see "Build the XCFramework" at the end of this file.
+
+**Using an AI coding agent?** In the dashboard open your project > Settings >
+"Download AI setup guide" and give the file to Claude, Codex or Cursor.
+
 ## Capture requests from your app
 
 Start the framework once during app startup, before creating your networking
