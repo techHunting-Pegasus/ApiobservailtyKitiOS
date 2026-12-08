@@ -68,7 +68,7 @@ struct CrashReportPayload: Codable, Equatable {
             buildNumber: context?.buildNumber,
             osVersion: context?.osVersion,
             deviceModel: context?.deviceModel,
-            userId: nil, // Analytics has no user id yet.
+            userId: AnalyticsUserId.current(), // Set by APIAnalytics.setUserId; nil for a guest.
             anonymousId: anonymousId,
             isDebug: isDebug,
             frames: addresses.map { Frame(address: CrashContext.hex($0)) },

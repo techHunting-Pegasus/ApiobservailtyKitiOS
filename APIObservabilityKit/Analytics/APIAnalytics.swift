@@ -123,6 +123,17 @@ public final class APIAnalytics: @unchecked Sendable {
         if configuration.autoTrackPerformance {
             startPerformanceMonitoring(configuration: configuration, context: context)
         }
+        if configuration.autoTrackPlayers {
+            startPlayerObserver(configuration: configuration, context: context)
+        }
+    }
+
+    /// Sets the logged-in user's ID (e.g. your account ID, never an email or
+    /// phone number). Shown on player playbacks, crash and performance reports.
+    /// Saved across launches; call `setUserId(nil)` at logout to go back to a
+    /// guest, who is identified by this install's device ID.
+    public func setUserId(_ userId: String?) {
+        AnalyticsUserId.set(userId)
     }
 
     /// Logs a custom event. Names must start with a letter and contain only letters,
@@ -393,6 +404,33 @@ public final class APIAnalytics: @unchecked Sendable {
             supportDirectory: Self.supportDirectory,
             screenName: { [weak self] in self?.currentScreenName() }
         ))
+    }
+
+    // MARK: - Player Observer
+
+    /// Starts `PlayerMonitor`, which finds every AVPlayer through hooks.
+    private func startPlayerObserver(configuration: APIAnalyticsConfiguration, context: Context) {
+        #if canImport(AVFoundation)
+        guard let url = PlayerUploader.endpoint(analyticsEndpoint: configuration.endpoint) else {
+            APIObservabilityLogger.log("APIAnalytics: no player endpoint for \(configuration.endpoint), player observer off")
+            return
+        }
+        let device = PlayerDeviceContext(
+            deviceId: context.anonymousId,
+            appVersion: context.appVersion,
+            osVersion: context.iosVersion,
+            deviceModel: context.deviceModel,
+            sdkVersion: PlayerSDKVersion.current,
+            isDebug: configuration.debug
+        )
+        PlayerMonitor.shared.start(PlayerMonitor.Settings(
+            apiKey: configuration.apiKey,
+            url: url,
+            device: device,
+            supportDirectory: Self.supportDirectory,
+            screenName: { [weak self] in self?.currentScreenName() }
+        ))
+        #endif
     }
 
     /// The screen last logged with `screen_view`, for performance samples. Any queue
