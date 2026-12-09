@@ -356,6 +356,77 @@ buttons **Leak a screen**, **Burn CPU 5 s**, **Allocate 300 MB** and **Block mai
 create each problem; launching with `-APIObsLocalE2E -APIObsPerfTest` runs all four
 automatically against the local backend.
 
+## Player Observer (AVPlayer playbacks per user)
+
+`APIAnalytics.start` also watches every `AVPlayer` in the app: `AVPlayerViewController`,
+SwiftUI `VideoPlayer`, `AVPlayerLayer` and `AVQueuePlayer`. No player code is needed.
+Each playback becomes ONE small summary (about 2-3 KB) that the dashboard shows under
+**Project > Player Observer**, grouped by user, with a search box:
+
+- green: played normally
+- yellow: long buffering (one buffer over 5 s, or over 15 s in total)
+- red: a player error, explained in plain words ("HTTP 404: the video file was not found")
+
+```swift
+// Optional: who is watching. Saved across launches; nil = guest (shown by device ID).
+APIAnalytics.shared.setUserId("user_42")      // at login, your own account ID (not an email)
+APIAnalytics.shared.setUserId(nil)            // at logout
+
+// Optional: a readable name for the video. Call it after creating the player
+// (or after replaceCurrentItem) and before or right after play().
+let player = AVPlayer(url: videoURL)
+APIAnalytics.shared.setPlayerContent(player, id: "movie_123", title: "Big Buck Bunny")
+player.play()
+```
+
+Turn it off with `APIAnalyticsConfiguration(apiKey: ..., autoTrackPlayers: false)`.
+
+### What is sent per playback
+
+Content ID and title, the video URL **without its query string and with token-like path
+segments replaced by `:token`**, the screen, startup time, watch time, buffer count /
+total / longest, the error (domain, code, underlying error, HTTP status from the item's
+error log), the end reason (`ended`, `replaced`, `closed`, `error`, `app_backgrounded`,
+`app_killed`), and at most 30 key events for the timeline (first frame, buffers ≥ 1 s,
+seeks, pauses, warnings, errors). Nothing is sent per second.
+
+### How it works
+
+```
+AVPlayer hooks (play / setRate / playImmediately / replaceCurrentItem) -> PlayerMonitor.track(player)
+PlayerObserver (KVO timeControlStatus, currentItem, item status + notifications)
+   -> PlayerMonitor (one serial utility queue) -> PlaybackSummary per player
+   -> playback ends -> PlayerStore (disk, max 300) -> PlayerUploader (20 per POST)
+```
+
+- The hooks call the original AVPlayer method first, so the app's behaviour never changes.
+- A running playback is checkpointed to disk every 60 s; if the app is killed it is
+  sent on the next launch as `app_killed`.
+- A player that is prepared but never asked to play is not reported.
+- An item the app replaces within 2 s, before any frame and without an error (for example
+  a new item after a DRM or token refresh), is not reported, so one video does not show
+  extra 0 s rows. Longer startup waits, errors and anything that showed a frame are reported.
+- `playImmediately(atRate:)` starts tracking just like `play()`.
+- The screen of a playback is the app's own screen: `AVPlayerViewController` (and its
+  subclasses) and overlays from Firebase In-App Messaging (`FIRIAM...`), Google Mobile Ads
+  (`GAD...`) and Google IMA (`IMA...`) are not logged as screens. In SwiftUI, add
+  `.trackScreen("Name")` to the screen that shows the player.
+- Uploads go to `POST /api/v1/player/playbacks` on the analytics host; failures retry
+  with backoff (5 s up to 10 min). 2xx and 4xx (except 408/429) delete, others keep.
+- Over 300 pending playbacks (long offline), the oldest healthy ones are dropped first.
+
+### Test the Player Observer
+
+```sh
+bash scripts/test-player.sh
+```
+
+Covers URL cleaning, error details, the buffering / seek / startup rules, the dropped
+instant replacements, the ignored overlay screens, the 30-event cap, the disk store and checkpoints, the uploader (batches of 20, keep/delete rules,
+backoff), the user ID, content tags, and a live `AVPlayer` playing a real audio file
+(ended), a broken file (error) and a player started only with `playImmediately(atRate:)`. In `observerdemo`, **Player test** opens a screen with
+a good stream, a 404 and a bad host, plus "Log in as user_42" / "Log out".
+
 ## Source code snippets and AI fix suggestions (optional)
 
 With the app's source uploaded, the dashboard shows the lines around each crash

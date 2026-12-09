@@ -55,3 +55,12 @@ bash scripts/build-xcframework.sh build/APIObservabilityKit-release.xcframework
 
 - ``APIObservabilityConfiguration``
 - ``APIObservability/start(configuration:)``
+
+### Player Observer
+
+Every `AVPlayer` is tracked automatically once ``APIAnalytics`` is started
+(``APIAnalyticsConfiguration/autoTrackPlayers``). One small summary per playback
+is uploaded and shown per user in the dashboard's Player Observer tab.
+
+- ``APIAnalytics/setUserId(_:)``
+- ``APIAnalytics/setPlayerContent(_:id:title:)``

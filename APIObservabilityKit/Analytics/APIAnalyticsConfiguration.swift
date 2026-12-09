@@ -55,6 +55,12 @@ public struct APIAnalyticsConfiguration: Sendable {
     /// never enable it in App Store builds. Needs `autoTrackPerformance`.
     public var performanceProfiling: Bool
 
+    /// Player Observer: one small summary per AVPlayer video playback (content,
+    /// buffering, errors), shown per user in the dashboard's Player Observer tab.
+    /// Works with AVPlayerViewController, SwiftUI VideoPlayer and AVPlayerLayer
+    /// with no code; add `setPlayerContent(_:id:title:)` for readable names.
+    public var autoTrackPlayers: Bool
+
     public init(
         apiKey: String,
         endpoint: URL = URL(string: "https://api-observability-backend.onrender.com/api/v1/analytics/events")!,
@@ -67,7 +73,8 @@ public struct APIAnalyticsConfiguration: Sendable {
         autoTrackCrashes: Bool = true,
         logUploads: Bool = true,
         autoTrackPerformance: Bool = true,
-        performanceProfiling: Bool = false
+        performanceProfiling: Bool = false,
+        autoTrackPlayers: Bool = true
     ) {
         self.apiKey = apiKey
         self.endpoint = endpoint
@@ -81,5 +88,6 @@ public struct APIAnalyticsConfiguration: Sendable {
         self.logUploads = logUploads
         self.autoTrackPerformance = autoTrackPerformance
         self.performanceProfiling = performanceProfiling
+        self.autoTrackPlayers = autoTrackPlayers
     }
 }

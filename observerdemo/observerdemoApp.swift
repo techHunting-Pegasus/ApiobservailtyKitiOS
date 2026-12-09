@@ -33,9 +33,10 @@ struct observerdemoApp: App {
 ////                            "http://10.0.1.43:3000/api/v1/monitoring/logs"
 ////                        ),
                     // Local backend (this Mac). Remove this line to send logs to production (Render).
-//                    monitoringURL: URL(string: "http://10.0.1.130:3001/api/v1/monitoring/logs"),
+                    // Production backend (Render). For a local backend use http://localhost:3001/... instead.
+                    monitoringURL: URL(string: "https://api-observability-backend.onrender.com/api/v1/monitoring/logs"),
                     // Production key (backend on Render): switch back to use production.
-                    apikey: "obs_e35c2e027aee60948f8bd329613a454479be3c6d86aa3e0c78b4966ed800be7f",
+                    apikey: "obs_7d8cab9c90d4f86989384f09fc1a333ef9db102a41a680058610c7099ec7695e",
                     // Local backend project "multitv.observerdemo" (http://10.0.1.130:3001).
                     // apikey: "obs_bcbb13e57b33cf719caf40ffa21e743fd88c9bbd220dacb4002a8c0df2359dc6",
                     appUserId: "usewf",
@@ -52,10 +53,11 @@ struct observerdemoApp: App {
 
         var analyticsConfiguration = APIAnalyticsConfiguration(
                 // Production key (backend on Render): switch back to use production.
-                apiKey: "obs_e35c2e027aee60948f8bd329613a454479be3c6d86aa3e0c78b4966ed800be7f",
+                apiKey: "obs_7d8cab9c90d4f86989384f09fc1a333ef9db102a41a680058610c7099ec7695e",
                 // Local backend project "multitv.observerdemo".
                 // apiKey: "obs_bcbb13e57b33cf719caf40ffa21e743fd88c9bbd220dacb4002a8c0df2359dc6",
-//                endpoint: URL(string: "http://10.0.1.130:3001/api/v1/analytics/events")!,
+                // Production backend (Render): crashes, analytics and performance (same host as monitoringURL).
+                endpoint: URL(string: "https://api-observability-backend.onrender.com/api/v1/analytics/events")!,
                 debug: false,
                 debugDeviceName: "ishpreet iPhone",
                 

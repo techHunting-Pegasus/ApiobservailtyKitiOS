@@ -12,6 +12,7 @@ struct ContentView: View {
 
     @State private var result = "No API call yet"
     @State private var isLoading = false
+    @State private var showsPlayerTest = false
 
     var body: some View {
         VStack(spacing: 20) {
@@ -34,6 +35,10 @@ struct ContentView: View {
                 APIAnalytics.shared.logEvent("add_to_cart", parameters: ["sku": "A1", "price": 9.99])
             }
             .buttonStyle(.bordered)
+
+            // Player Observer test (see PlayerTestView.swift).
+            Button("Player test") { showsPlayerTest = true }
+                .buttonStyle(.bordered)
 
             #if DEBUG
             Button("Crash test", role: .destructive) {
@@ -79,6 +84,7 @@ struct ContentView: View {
             })
         })
         .padding()
+        .sheet(isPresented: $showsPlayerTest) { PlayerTestView() }
         .trackScreen("Home")
     }
 

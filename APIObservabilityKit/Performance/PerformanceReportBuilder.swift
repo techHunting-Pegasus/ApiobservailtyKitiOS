@@ -124,7 +124,7 @@ enum PerformanceReportBuilder {
             buildNumber: device.buildNumber,
             osVersion: device.osVersion,
             deviceModel: device.deviceModel,
-            userId: nil, // Analytics has no user id yet (same as crash reports).
+            userId: AnalyticsUserId.current(), // Set by APIAnalytics.setUserId; nil for a guest.
             anonymousId: device.anonymousId,
             isDebug: device.isDebug,
             frames: frames.map { CrashReportPayload.Frame(address: CrashContext.hex($0)) },
