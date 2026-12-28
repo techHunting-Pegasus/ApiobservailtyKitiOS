@@ -1,7 +1,7 @@
 #!/bin/bash
 # Host safety tests: the SDK must survive bad servers, cancelled requests and
 # damaged files. Runs on macOS against a local, badly behaving server.
-#   scripts/test-host-safety.sh [network] [requests] [bodies] [logs]   (default: all)
+#   scripts/test-host-safety.sh [network] [cancel] [answers] [bodies] [logs]   (default: all)
 # SANITIZE=thread also reports data races (slower).
 set -euo pipefail
 
@@ -10,7 +10,7 @@ TEMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/api-observability-host-safety.XXXXXX")"
 trap 'rm -rf "$TEMP_DIR"' EXIT
 cd "$PROJECT_ROOT"
 
-[ $# -gt 0 ] || set -- network requests bodies logs
+[ $# -gt 0 ] || set -- network cancel answers bodies logs
 xcrun swiftc -swift-version 5 ${SANITIZE:+-sanitize=$SANITIZE} -module-cache-path "$TEMP_DIR/module-cache" \
     APIObservabilityKit/APIObservability.swift \
     APIObservabilityKit/APINetworkInfo.swift \

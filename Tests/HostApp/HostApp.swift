@@ -89,7 +89,10 @@ final class HostAppTest {
 
     private func requests(count: Int) {
         report("\(count) requests, half of them cancelled")
-        let kinds = ["ok", "empty", "garbage", "cut-json", "html", "huge-number", "deep", "hang-up", "cut-off", "slow", "error500", "big"]
+        var kinds = ["ok", "empty", "html", "hang-up", "cut-off", "slow", "error500", "big"]
+        if ProcessInfo.processInfo.environment["ONLY_NORMAL_ANSWERS"] == nil {
+            kinds += ["garbage", "cut-json", "huge-number", "deep"]
+        }
         for index in 0..<count {
             var request = URLRequest(url: URL(string: "\(appServer)/\(kinds[index % kinds.count])/\(index)")!)
             if index % 3 == 0 {
