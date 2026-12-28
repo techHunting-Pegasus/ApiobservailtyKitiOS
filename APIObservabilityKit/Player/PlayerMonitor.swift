@@ -57,6 +57,7 @@ final class PlayerMonitor: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.apiobservability.player", qos: .utility)
     private let trackLock = NSLock()
     private var isStarted = false // Guarded by trackLock.
+    private var backgroundToken: NSObjectProtocol? // Set by start, removed by stop.
 
     // Queue only.
     private var settings: Settings?
@@ -88,6 +89,28 @@ final class PlayerMonitor: @unchecked Sendable {
         observeAppNotifications()
         #endif
         AVPlayer.enablePlayerObserverHooks()
+    }
+
+    /// Stops tracking. A running playback is saved and sent on the next start.
+    /// The AVPlayer hooks stay installed but do nothing.
+    func stop() {
+        trackLock.lock()
+        let wasStarted = isStarted
+        isStarted = false
+        trackLock.unlock()
+        guard wasStarted else { return }
+
+        if let backgroundToken { NotificationCenter.default.removeObserver(backgroundToken) }
+        backgroundToken = nil
+        queue.async {
+            self.timer?.cancel()
+            self.timer = nil
+            self.saveCheckpoints()
+            self.players = [:]
+            self.uploader = nil
+            self.store = nil
+            self.settings = nil
+        }
     }
 
     private func setUp(_ settings: Settings) {
@@ -179,6 +202,7 @@ final class PlayerMonitor: @unchecked Sendable {
             let status = PlayerErrorInfo.httpStatus(statusCode: entry.statusCode, comment: entry.comment)
             let detail = status.map { "HTTP \($0)" } ?? entry.comment ?? "Error \(entry.statusCode)"
             self.update(key) { $0.recordWarning(detail, at: date) }
+            if let summary = self.players[key]?.summary { self.log(.warning, "problem: \(detail)", summary) }
         }
     }
 
@@ -210,7 +234,8 @@ final class PlayerMonitor: @unchecked Sendable {
     // MARK: - Playbacks (queue)
 
     private func begin(key: String, item: ItemInfo, at date: Date) {
-        players[key, default: Active()].summary = PlaybackSummary(
+        guard settings != nil else { return } // Stopped.
+        let summary = PlaybackSummary(
             startedAt: date,
             url: PlayerURLSanitizer.sanitize(item.url),
             contentId: item.content?.id,
@@ -218,6 +243,8 @@ final class PlayerMonitor: @unchecked Sendable {
             screen: settings?.screenName(),
             userId: AnalyticsUserId.current()
         )
+        players[key, default: Active()].summary = summary
+        log(.info, "loading", summary)
     }
 
     private func update(_ key: String, _ change: (inout PlaybackSummary) -> Void) {
@@ -238,7 +265,21 @@ final class PlayerMonitor: @unchecked Sendable {
         if summary.userId == nil { summary.userId = AnalyticsUserId.current() }
         guard let payload = makePayload(summary, endedAt: date, reason: reason) else { return }
         store.saveFinished(payload)
+        logEnd(payload, of: summary)
         uploadPending()
+    }
+
+    /// `Video "Intro" loading`
+    private func log(_ level: UserLogLevel, _ what: String, _ summary: PlaybackSummary) {
+        let name = summary.title ?? summary.contentId ?? summary.url
+        UserLogs.shared.add(.player, level, "Video \"\(name)\" \(what)", refId: summary.playbackId)
+    }
+
+    private func logEnd(_ payload: PlayerPlaybackPayload, of summary: PlaybackSummary) {
+        if let error = payload.error {
+            log(.error, "failed: \(error.message ?? "unknown error")", summary)
+        }
+        log(.info, "ended (\(payload.endReason.rawValue)): watched \(payload.watchMs / 1000) s, buffered \(payload.bufferCount) time(s)", summary)
     }
 
     private func makePayload(_ summary: PlaybackSummary, endedAt: Date, reason: PlaybackEndReason) -> PlayerPlaybackPayload? {
@@ -294,7 +335,7 @@ final class PlayerMonitor: @unchecked Sendable {
 
     #if canImport(UIKit)
     private func observeAppNotifications() {
-        NotificationCenter.default.addObserver(
+        backgroundToken = NotificationCenter.default.addObserver(
             forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
         ) { _ in
             self.handleBackgroundOnMain()

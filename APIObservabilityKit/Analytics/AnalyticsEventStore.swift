@@ -43,7 +43,7 @@ final class AnalyticsEventStore {
             )
             try JSONEncoder().encode(events).write(to: fileURL, options: .atomic)
         } catch {
-            print("APIAnalytics: could not save pending events: \(error.localizedDescription)")
+            APIObservabilityLogger.write("APIAnalytics: could not save pending events: \(error.localizedDescription)")
         }
     }
 

@@ -41,4 +41,5 @@ struct APIRequestLogDTO: Codable, Sendable {
     let appUserEmail: String?
     let logintype: String?
     let deviceId: String?
+    let installId: String?
 }

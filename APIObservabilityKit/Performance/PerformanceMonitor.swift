@@ -53,6 +53,7 @@ final class PerformanceMonitor: @unchecked Sendable {
     private var allocationTracker: AllocationTracker?
     private var mainThread: thread_t = 0
     private var timers: [DispatchSourceTimer] = []
+    private var notificationTokens: [NSObjectProtocol] = [] // Main thread only.
     private var isUploading = false
     #if os(iOS)
     private var metricKitReceiver: MetricKitReceiver?
@@ -77,6 +78,35 @@ final class PerformanceMonitor: @unchecked Sendable {
         LeakDetector.enable { [queue] event in queue.async { self.record(event) } }
         #endif
         queue.async { self.setUp(settings, mainThread: mainThread) }
+    }
+
+    /// Stops all monitoring. Data not sent yet stays on disk for the next start.
+    /// The view controller swizzles stay installed but no longer report anything.
+    @MainActor
+    func stop() {
+        guard isStarted else { return }
+        isStarted = false
+        notificationTokens.forEach(NotificationCenter.default.removeObserver)
+        notificationTokens = []
+        #if canImport(UIKit)
+        LeakDetector.disable()
+        #endif
+        queue.async { self.tearDown() }
+    }
+
+    private func tearDown() {
+        timers.forEach { $0.cancel() }
+        timers = []
+        #if os(iOS)
+        metricKitReceiver?.stop()
+        metricKitReceiver = nil
+        #endif
+        allocationTracker?.uninstall()
+        allocationTracker = nil
+        hangDetector = nil
+        cpuDetector = nil
+        sampler = nil
+        settings = nil
     }
 
     /// Creates the parts and starts the timers. Monitor queue.
@@ -187,13 +217,15 @@ final class PerformanceMonitor: @unchecked Sendable {
             event, device: settings.device, images: images.images(covering: addresses)
         )
         store.save(payload)
+        UserLogs.shared.add(UserLogFormat.performance(kind: event.kind.rawValue, value: event.value, className: event.className))
         APIObservabilityLogger.log("APIAnalytics: performance \(event.kind.rawValue) recorded\(event.className.map { " (\($0))" } ?? "")")
     }
 
     /// Uploads samples and reports; one upload at a time. `completion` runs on the
     /// monitor queue when done (or at once when there is nothing to start).
     private func uploadPending(completion: @escaping () -> Void = {}) {
-        guard let store, let uploader, !isUploading else { return completion() }
+        // `settings` is nil after `stop`.
+        guard settings != nil, let store, let uploader, !isUploading else { return completion() }
         isUploading = true
         uploader.uploadPending(from: store, queue: queue) {
             self.isUploading = false
@@ -210,15 +242,17 @@ final class PerformanceMonitor: @unchecked Sendable {
     #if canImport(UIKit)
     private func observeAppNotifications() {
         let center = NotificationCenter.default
-        center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
-            self.uploadInBackground()
-        }
-        center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: nil) { _ in
-            self.queue.async { self.hangDetector?.setInBackground(false) }
-        }
-        center.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: nil) { _ in
-            self.queue.async { self.recordMemoryWarning() }
-        }
+        notificationTokens = [
+            center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
+                self.uploadInBackground()
+            },
+            center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: nil) { _ in
+                self.queue.async { self.hangDetector?.setInBackground(false) }
+            },
+            center.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: nil) { _ in
+                self.queue.async { self.recordMemoryWarning() }
+            },
+        ]
     }
 
     /// The app may be killed while in the background, so send what we have. iOS

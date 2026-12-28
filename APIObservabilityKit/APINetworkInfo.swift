@@ -17,7 +17,12 @@ final class APINetworkInfo {
 
     private init() {
         monitor.pathUpdateHandler = { [weak self] path in
-            self?.currentPath = path
+            guard let self else { return }
+            let previousType = self.currentPath == nil ? nil : self.networkType
+            self.currentPath = path
+            if previousType != self.networkType {
+                UserLogs.shared.add(.system, .info, "Network: \(self.networkType)")
+            }
         }
 
         monitor.start(queue: queue)

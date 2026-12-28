@@ -24,6 +24,14 @@ public final class APIObservability: @unchecked Sendable {
     private let stateLock = NSLock()
     private var storedConfiguration: APIObservabilityConfiguration?
 
+    /// True after `APIAnalytics.setUserId(nil)`: the configuration still names the user who
+    /// logged out. The next `start` brings a new configuration and resets it.
+    var isUserLoggedOut: Bool {
+        get { stateLock.withLock { userLoggedOut } }
+        set { stateLock.withLock { userLoggedOut = newValue } }
+    }
+    private var userLoggedOut = false // Guarded by stateLock.
+
     /// GCD timer instead of `Timer`: `Timer` only fires on a thread with a
     /// run loop, so auto-upload silently never ran when `start` was called
     /// from a background thread.
@@ -79,6 +87,7 @@ public final class APIObservability: @unchecked Sendable {
         let alreadyStarted = storedConfiguration != nil
         if !alreadyStarted {
             storedConfiguration = configuration
+            userLoggedOut = false
         }
         stateLock.unlock()
 

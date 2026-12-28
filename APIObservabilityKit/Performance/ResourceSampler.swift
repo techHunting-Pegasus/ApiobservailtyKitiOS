@@ -100,6 +100,7 @@ final class ResourceSampler {
             osVersion: device.osVersion,
             deviceModel: device.deviceModel,
             anonymousId: device.anonymousId,
+            userId: AnalyticsUserId.current(),
             isDebug: device.isDebug
         )
     }

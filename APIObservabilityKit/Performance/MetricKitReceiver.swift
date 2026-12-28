@@ -108,6 +108,10 @@ final class MetricKitReceiver: NSObject, MXMetricManagerSubscriber {
         MXMetricManager.shared.add(self)
     }
 
+    func stop() {
+        MXMetricManager.shared.remove(self)
+    }
+
     /// Diagnostics of earlier launches (or this one, on iOS 15+).
     func didReceive(_ payloads: [MXDiagnosticPayload]) {
         let uuids = appImageUUIDs()

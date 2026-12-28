@@ -43,6 +43,8 @@ public struct APIRequestLog: Identifiable, Codable, Sendable {
     public let appUserEmail: String?
     public let logintype: String?
     public let deviceId: String?
+    /// The SDK's own install ID: tells guests apart. nil in logs saved by older SDK versions.
+    public let installId: String?
  
     public init(
         id: UUID = UUID(),
@@ -69,6 +71,7 @@ public struct APIRequestLog: Identifiable, Codable, Sendable {
         appUserEmail: String?,
         logintype: String?,
         deviceId:  String?,
+        installId: String? = nil
     ) {
         self.id = id
         self.requestId = requestId
@@ -94,5 +97,6 @@ public struct APIRequestLog: Identifiable, Codable, Sendable {
         self.appUserEmail = appUserEmail
         self.logintype  = logintype
         self.deviceId = deviceId
+        self.installId = installId
     }
 }

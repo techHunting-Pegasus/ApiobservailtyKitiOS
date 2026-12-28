@@ -58,10 +58,12 @@ final class HangDetector {
             hangStack = nil
         }
         guard let pingSentAt, let stack = hangStack, !stack.isEmpty else { return nil }
+        // Main answered in time, but the answer reached this queue after `checkStuck`: no hang.
+        let duration = answeredAt.timeIntervalSince(pingSentAt)
+        guard duration >= Self.threshold else { return nil }
         if let lastReport, answeredAt.timeIntervalSince(lastReport) < Self.minimumReportInterval { return nil }
         lastReport = answeredAt
-        let durationMs = answeredAt.timeIntervalSince(pingSentAt) * 1000
-        return PerformanceEvent(kind: .hang, value: durationMs.rounded(), screen: screen, frames: stack)
+        return PerformanceEvent(kind: .hang, value: (duration * 1000).rounded(), screen: screen, frames: stack)
     }
 
     /// In the background iOS may not run main at all: that is not a hang.

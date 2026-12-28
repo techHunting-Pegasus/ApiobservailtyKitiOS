@@ -18,6 +18,14 @@ xcrun swiftc -swift-version 5 -module-cache-path "$TEMP_DIR/module-cache" \
     APIObservabilityKit/Storage/*.swift \
     APIObservabilityKit/Logging/*.swift \
     APIObservabilityKit/Upload/*.swift \
+    APIObservabilityKit/Analytics/AnalyticsModels.swift \
+    APIObservabilityKit/Analytics/AnalyticsUploader.swift \
+    APIObservabilityKit/Analytics/AnalyticsCrashReporter.swift \
+    APIObservabilityKit/Analytics/CrashContext.swift \
+    APIObservabilityKit/Analytics/CrashReportUploader.swift \
+    APIObservabilityKit/Analytics/AnalyticsUserId.swift \
+    APIObservabilityKit/Analytics/AnalyticsInstallId.swift \
+    APIObservabilityKit/UserLogs/*.swift \
     Tests/Support/DeviceInfo.swift Tests/NetworkingRegressionTests.swift \
     -o "$TEMP_DIR/networking-tests"
 python3 Tests/run_networking_server.py "$TEMP_DIR/networking-tests"

@@ -75,6 +75,7 @@ struct PlayerTestView: View {
 
     private func play(_ video: TestVideo) {
         guard let url = URL(string: video.url) else { return }
+        player?.pause() // Otherwise the previous video keeps playing until it is released.
         let newPlayer = AVPlayer(url: url)
         APIAnalytics.shared.setPlayerContent(newPlayer, id: video.id, title: video.title)
         player = newPlayer

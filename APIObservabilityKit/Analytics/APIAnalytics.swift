@@ -48,10 +48,14 @@ public final class APIAnalytics: @unchecked Sendable {
     private var configuration: APIAnalyticsConfiguration?
     private var context: Context?
     private var debug = false
+    /// The dashboard's live debug switch for this user (see `AnalyticsBatch.liveDebug`).
+    private var liveDebug = false
+    private var didWarnNotStarted = false
     private lazy var store = AnalyticsEventStore()
     private let uploader = AnalyticsUploader()
     private var isUploading = false
     private var flushTimer: DispatchSourceTimer?
+    private var lifecycleTokens: [NSObjectProtocol] = [] // Main thread only.
 
     // Session
     private var sessionId = AnalyticsFormat.newId()
@@ -67,7 +71,8 @@ public final class APIAnalytics: @unchecked Sendable {
 
     // MARK: - Public API
 
-    /// Starts analytics. Call once at launch. Later calls are ignored.
+    /// Starts analytics, at launch or any time later. While it runs, more calls are ignored.
+    /// Main thread. `stop()` turns everything off again.
     @MainActor
     public func start(configuration: APIAnalyticsConfiguration) {
         #if canImport(UIKit)
@@ -77,7 +82,7 @@ public final class APIAnalytics: @unchecked Sendable {
         #endif
 
         let context = Context(
-            anonymousId: Self.persistentId(forKey: "anonymousId"),
+            anonymousId: AnalyticsInstallId.current,
             debugDevice: .init(
                 debugDeviceId: Self.persistentId(forKey: "debugDeviceId"),
                 name: configuration.debugDeviceName ?? APIObservabilityDeviceInfo.deviceName
@@ -95,6 +100,11 @@ public final class APIAnalytics: @unchecked Sendable {
             return false
         }
         guard !alreadyStarted else { return }
+
+        // First, so the launch events below are already among the logs.
+        if configuration.captureLogs {
+            startUserLogs(configuration: configuration, context: context)
+        }
 
         // Read the crash left by the previous run before our handlers are installed.
         let markerURL = AnalyticsCrashReporter.markerURL(in: Self.supportDirectory)
@@ -128,19 +138,51 @@ public final class APIAnalytics: @unchecked Sendable {
         }
     }
 
+    /// Turns everything `start` turned on off again: events, crash reports, performance,
+    /// player observer and logs. Data not sent yet stays on the device and is sent after
+    /// the next `start`. API request logs are separate: call `APIObservability.shared.stop()` too.
+    @MainActor
+    public func stop() {
+        let wasRunning = queue.sync { () -> Bool in
+            guard let configuration else { return false }
+            if configuration.captureLogs { ConsoleCapture.shared.stop() }
+            flushTimer?.cancel()
+            flushTimer = nil
+            self.configuration = nil
+            context = nil
+            liveDebug = false
+            foregroundSince = nil
+            backgroundedAt = nil
+            currentScreen = nil
+            return true
+        }
+        guard wasRunning else { return }
+
+        lifecycleTokens.forEach(NotificationCenter.default.removeObserver)
+        lifecycleTokens = []
+        AnalyticsCrashReporter.disable()
+        PerformanceMonitor.shared.stop()
+        #if canImport(AVFoundation)
+        PlayerMonitor.shared.stop()
+        #endif
+        UserLogs.shared.stop()
+        APIObservabilityLogger.log("APIAnalytics: stopped")
+    }
+
     /// Sets the logged-in user's ID (e.g. your account ID, never an email or
     /// phone number). Shown on player playbacks, crash and performance reports.
     /// Saved across launches; call `setUserId(nil)` at logout to go back to a
     /// guest, who is identified by this install's device ID.
     public func setUserId(_ userId: String?) {
         AnalyticsUserId.set(userId)
+        APIObservability.shared.isUserLoggedOut = AnalyticsUserId.isGuest(userId)
     }
 
     /// Logs a custom event. Names must start with a letter and contain only letters,
     /// digits and underscores (max 40). Supported values: String, Int, Double, Bool.
     public func logEvent(_ name: String, parameters: [String: Any] = [:]) {
         guard Self.isValidName(name) else {
-            print("APIAnalytics: invalid event name \"\(name)\", event dropped")
+            APIObservabilityLogger.write("APIAnalytics: invalid event name \"\(name)\", event dropped")
             return
         }
         let properties = Self.properties(from: parameters)
@@ -175,6 +217,7 @@ public final class APIAnalytics: @unchecked Sendable {
             self.currentScreen = (name, screenClass, now)
             // Time only counts while the app is in the foreground.
             self.screenVisibleSince = self.foregroundSince == nil ? nil : now
+            UserLogs.shared.setScreen(name)
             self.enqueue("screen_view", type: .screenView, properties: [
                 "screen_name": .string(name),
                 "screen_class": .string(screenClass),
@@ -210,7 +253,11 @@ public final class APIAnalytics: @unchecked Sendable {
         sessionId sessionIdOverride: String? = nil
     ) {
         guard let context else {
-            print("APIAnalytics: call start(configuration:) before logging \"\(name)\"")
+            // Once: an app may keep the SDK off on purpose and still call `logEvent` everywhere.
+            if !didWarnNotStarted {
+                didWarnNotStarted = true
+                APIObservabilityLogger.write("APIAnalytics: not started, event \"\(name)\" and later ones are ignored")
+            }
             return
         }
         let event = AnalyticsEvent(
@@ -221,25 +268,27 @@ public final class APIAnalytics: @unchecked Sendable {
             timestamp: AnalyticsFormat.timestamp(date),
             sessionId: sessionIdOverride ?? sessionId,
             anonymousId: context.anonymousId,
+            userId: AnalyticsUserId.current(),
             platform: "ios",
             appVersion: context.appVersion,
             iosVersion: context.iosVersion,
             deviceModel: context.deviceModel
         )
         store.append(PendingAnalyticsEvent(event: event, debug: debug))
+        UserLogs.shared.add(UserLogFormat.event(name, properties: properties), at: date)
         if debug {
-            print("APIAnalytics [debug]: \(name) \(properties)")
+            APIObservabilityLogger.write("APIAnalytics [debug]: \(name) \(properties)")
         }
         flush(force: false)
     }
 
     /// Uploads the oldest pending events, one request at a time. Without `force`,
-    /// only debug events or a full batch are sent; the timer sends the rest.
+    /// only debug events (app or dashboard switch) or a full batch are sent; the timer sends the rest.
     private func flush(force: Bool) {
         guard
             let configuration, let context, !isUploading,
             let first = store.events.first,
-            force || first.debug || store.events.count >= configuration.batchSize
+            force || first.debug || liveDebug || store.events.count >= configuration.batchSize
         else {
             return
         }
@@ -248,11 +297,13 @@ public final class APIAnalytics: @unchecked Sendable {
             .prefix { $0.debug == first.debug }
             .prefix(configuration.batchSize)
             .map(\.event)
+        let isLive = liveDebug && !first.debug
         let batch = AnalyticsBatch(
             batchId: AnalyticsFormat.newId(),
             sentAt: AnalyticsFormat.timestamp(),
             debug: first.debug,
-            debugDevice: first.debug ? context.debugDevice : nil,
+            liveDebug: isLive ? true : nil,
+            debugDevice: first.debug || isLive ? context.debugDevice : nil,
             events: events
         )
 
@@ -267,6 +318,16 @@ public final class APIAnalytics: @unchecked Sendable {
                 }
                 self.flush(force: force)
             }
+        }
+    }
+
+    /// The dashboard's live debug switch arrived with a log upload. Turning it on
+    /// also sends the events already waiting, so the Debug view starts with them.
+    private func setLiveDebug(_ enabled: Bool) {
+        queue.async {
+            guard self.liveDebug != enabled, self.configuration != nil else { return }
+            self.liveDebug = enabled
+            self.flush(force: false)
         }
     }
 
@@ -377,6 +438,26 @@ public final class APIAnalytics: @unchecked Sendable {
         CrashReportUploader().uploadPending(from: store, to: url, apiKey: configuration.apiKey)
     }
 
+    // MARK: - User logs
+
+    /// Starts `UserLogs` and the capture of `print` and `NSLog`.
+    private func startUserLogs(configuration: APIAnalyticsConfiguration, context: Context) {
+        guard let url = UserLogUploader.endpoint(analyticsEndpoint: configuration.endpoint) else {
+            APIObservabilityLogger.log("APIAnalytics: no log endpoint for \(configuration.endpoint), logs not sent")
+            return
+        }
+        UserLogs.shared.start(UserLogs.Settings(
+            uploader: UserLogUploader(url: url, apiKey: configuration.apiKey),
+            installId: context.anonymousId,
+            deviceModel: context.deviceModel,
+            osVersion: context.iosVersion,
+            appVersion: context.appVersion,
+            supportDirectory: Self.supportDirectory,
+            onDebugSwitch: { [weak self] in self?.setLiveDebug($0) }
+        ))
+        ConsoleCapture.shared.start { UserLogs.shared.add(.console, .info, $0) }
+    }
+
     // MARK: - Performance
 
     /// Starts `PerformanceMonitor` with this launch's device details. Main thread.
@@ -445,17 +526,18 @@ public final class APIAnalytics: @unchecked Sendable {
     private func observeAppLifecycle() {
         let center = NotificationCenter.default
 
-        center.addObserver(
-            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil
-        ) { _ in
-            self.queue.async { self.handleDidEnterBackground() }
-        }
-
-        center.addObserver(
-            forName: UIApplication.willEnterForegroundNotification, object: nil, queue: nil
-        ) { _ in
-            self.queue.async { self.handleWillEnterForeground() }
-        }
+        lifecycleTokens = [
+            center.addObserver(
+                forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil
+            ) { _ in
+                self.queue.async { self.handleDidEnterBackground() }
+            },
+            center.addObserver(
+                forName: UIApplication.willEnterForegroundNotification, object: nil, queue: nil
+            ) { _ in
+                self.queue.async { self.handleWillEnterForeground() }
+            },
+        ]
     }
     #endif
 
@@ -605,7 +687,7 @@ public final class APIAnalytics: @unchecked Sendable {
                 .joined(separator: ", ")
             lines.append("  • \(event.name) {\(properties)}")
         }
-        print(lines.joined(separator: "\n"))
+        APIObservabilityLogger.write(lines.joined(separator: "\n"))
     }
 
     private static func truncate(_ text: String, _ limit: Int) -> String {
@@ -620,7 +702,7 @@ public final class APIAnalytics: @unchecked Sendable {
         var properties: [String: AnalyticsValue] = [:]
         for (key, value) in parameters {
             guard isValidName(key), let value = AnalyticsValue(value) else {
-                print("APIAnalytics: parameter \"\(key)\" dropped (invalid name or unsupported type)")
+                APIObservabilityLogger.write("APIAnalytics: parameter \"\(key)\" dropped (invalid name or unsupported type)")
                 continue
             }
             properties[key] = value

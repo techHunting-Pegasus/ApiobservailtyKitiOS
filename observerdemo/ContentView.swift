@@ -36,6 +36,14 @@ struct ContentView: View {
             }
             .buttonStyle(.bordered)
 
+            // Realtime logs test: the three lines show up in the dashboard within a few seconds.
+            Button("Print test logs") {
+                print("Test line from print")
+                NSLog("Test line from NSLog")
+                APILog.warning("Test line from APILog, token=must-be-hidden")
+            }
+            .buttonStyle(.bordered)
+
             // Player Observer test (see PlayerTestView.swift).
             Button("Player test") { showsPlayerTest = true }
                 .buttonStyle(.bordered)

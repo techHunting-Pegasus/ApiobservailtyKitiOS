@@ -138,6 +138,11 @@ enum PerformanceTests {
         check(hang?.kind == .hang && hang?.value == 3000, "a 3 s hang must be reported in ms, got \(String(describing: hang?.value))")
         check(hang.map { !$0.frames.isEmpty } == true, "the hang must carry the stuck thread's stack")
 
+        // The answer came after 0.1 s but was handled after the 2 s check: a false alarm.
+        check(detector.tick(now: start.addingTimeInterval(40)), "a new ping")
+        detector.checkStuck(now: start.addingTimeInterval(42.05))
+        check(detector.pongReceived(at: start.addingTimeInterval(40.1), screen: nil) == nil, "a late handled answer is no hang")
+
         check(detector.tick(now: start.addingTimeInterval(4)), "a new ping after the answer")
         check(detector.pongReceived(at: start.addingTimeInterval(4.2), screen: nil) == nil, "a quick answer is no hang")
         detector.setInBackground(true)

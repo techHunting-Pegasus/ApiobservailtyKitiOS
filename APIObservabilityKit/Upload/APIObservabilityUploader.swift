@@ -157,6 +157,7 @@ final class APIObservabilityUploader {
                 appUserEmail: $0.appUserEmail,
                 logintype: $0.logintype,
                 deviceId: $0.deviceId,
+                installId: $0.installId
             )
         }
         

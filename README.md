@@ -379,7 +379,7 @@ automatically against the local backend.
 `APIAnalytics.start` also watches every `AVPlayer` in the app: `AVPlayerViewController`,
 SwiftUI `VideoPlayer`, `AVPlayerLayer` and `AVQueuePlayer`. No player code is needed.
 Each playback becomes ONE small summary (about 2-3 KB) that the dashboard shows under
-**Project > Player Observer**, grouped by user, with a search box:
+**Project > a user > Player Observer**:
 
 - green: played normally
 - yellow: long buffering (one buffer over 5 s, or over 15 s in total)
@@ -444,6 +444,70 @@ instant replacements, the ignored overlay screens, the 30-event cap, the disk st
 backoff), the user ID, content tags, and a live `AVPlayer` playing a real audio file
 (ended), a broken file (error) and a player started only with `playImmediately(atRate:)`. In `observerdemo`, **Player test** opens a screen with
 a good stream, a 404 and a bad host, plus "Log in as user_42" / "Log out".
+
+## User logs (realtime and saved, with `print`)
+
+In the dashboard a project opens as a list of its users; a user opens every page with only
+that user's data, plus **Realtime logs** and **Saved logs**. The logs need no code:
+
+| Source | How |
+|---|---|
+| `print`, `NSLog` | Captured from stdout / stderr; Xcode's console still shows them |
+| API calls, events, screens, player, performance, crashes, network changes | Added by the SDK |
+| `APILog.debug / info / warning / error("...")` | Optional, for a level. `os_log` and `Logger` cannot be captured |
+
+```swift
+APIAnalytics.shared.setUserId("user_42")   // or pass appUserId (and appUserEmail) to APIObservabilityConfiguration
+APILog.error("Payment failed")
+```
+
+Turn it off with `APIAnalyticsConfiguration(apiKey: ..., captureLogs: false)`.
+
+### Turn the whole SDK on or off per user
+
+Your app decides (its server, remote config, a silent push). While it is off, nothing is
+captured or sent. `start` may be called any time later, and again after `stop`:
+
+```swift
+APIObservability.shared.start(configuration: ...)   // on (main thread)
+APIAnalytics.shared.start(configuration: ...)
+
+APIAnalytics.shared.stop()                          // off
+APIObservability.shared.stop()
+```
+
+`observerdemo` has `isSDKEnabled` in `observerdemoApp.swift` in place of such a check.
+
+### Debug toggle in the dashboard
+
+The answer of each log upload tells the SDK whether **Debug** is on for this user. While it is,
+events are sent at once (`liveDebug`), shown in the Debug view and counted in Analytics.
+It is different from `debug: true` in the configuration, whose events are not counted.
+It needs `captureLogs` and an open app.
+
+### How it works
+
+```
+print / NSLog -> ConsoleCapture (dup2 to a pipe) -+
+SDK sources, APILog ------------------------------+-> UserLogs: LogRateLimiter -> LogMasker -> UserLogStore
+                                                       every 2 s, only when lines wait: UserLogUploader -> POST /api/v1/user-logs/batch
+```
+
+- All work runs on background queues; there is no timer while nothing is logged.
+- At most 200 lines per second (the number of dropped lines is logged), 8,000 characters per line.
+- Passwords, tokens, cookies, API keys and JWTs become `******` before a line is saved. This works
+  by pattern, so still do not print secrets.
+- Lines are on disk at once: the last prints before a crash are sent on the next launch. Offline, the
+  newest 5 MB are kept. Failed uploads are retried after 2 s, 4 s, ... up to 60 s.
+- The SDK's own console messages go past the capture, otherwise an upload message would be uploaded again.
+
+### Test the user logs
+
+```sh
+bash scripts/test-user-logs.sh
+```
+
+In `observerdemo`, **Print test logs** writes one `print`, one `NSLog` and one `APILog` line.
 
 ## Source code snippets and AI fix suggestions (optional)
 

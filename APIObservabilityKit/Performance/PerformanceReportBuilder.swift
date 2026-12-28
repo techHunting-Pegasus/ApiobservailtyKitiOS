@@ -90,6 +90,8 @@ struct PerformanceSample: Codable, Equatable {
     let osVersion: String
     let deviceModel: String
     var anonymousId: String?
+    /// nil for a guest, and in samples saved by older SDK versions.
+    var userId: String?
     let isDebug: Bool
 }
 

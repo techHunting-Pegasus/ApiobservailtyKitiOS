@@ -223,7 +223,7 @@ final class APIObservabilityURLProtocol: URLProtocol, @unchecked Sendable {
 
         // Console output is optional (logToConsole); uploads are unaffected.
         if configuration.logToConsole {
-            print("""
+            APIObservabilityLogger.write("""
             
             ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
             API REQUEST
@@ -351,19 +351,27 @@ final class APIObservabilityURLProtocol: URLProtocol, @unchecked Sendable {
                     APIObservabilityDeviceInfo
                     .country,
                 bundleId: APIObservabilityDeviceInfo.bundleId,
-                appUserId: configuration.appUserId,
-                appUserEmail: configuration.appUserEmail,
+                appUserId: AnalyticsUserId.current(configuration: configuration),
+                appUserEmail: AnalyticsUserId.currentEmail(configuration: configuration),
                 logintype: configuration.logintype,
-                deviceId: configuration.deviceId
-                
+                deviceId: configuration.deviceId,
+                installId: AnalyticsInstallId.current
             )
 
         APIObservabilityStore.shared
             .save(log)
 
+        UserLogs.shared.add(
+            UserLogFormat.request(
+                method: log.method, url: log.url, status: log.responseStatus,
+                error: log.error, durationMs: durationMs
+            ),
+            refId: requestId
+        )
+
         // Console output is optional (logToConsole); uploads are unaffected.
         if configuration.logToConsole {
-            print("""
+            APIObservabilityLogger.write("""
             
             ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
             API RESPONSE

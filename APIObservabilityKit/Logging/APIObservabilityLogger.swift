@@ -17,6 +17,14 @@ enum APIObservabilityLogger {
         guard APIObservability.shared.configuration?.logToConsole ?? true else {
             return
         }
-        print(message())
+        write(message())
+    }
+
+    /// Writes to the console without the `logToConsole` check. Not `print`: the SDK
+    /// captures prints as the app's logs, and its own messages must not be among them.
+    static func write(_ message: String) {
+        if !ConsoleCapture.shared.writeToConsole(message) {
+            print(message)
+        }
     }
 }

@@ -62,6 +62,8 @@ struct AnalyticsEvent: Codable {
     let timestamp: String
     let sessionId: String
     let anonymousId: String
+    /// nil for a guest, and in events saved by older SDK versions.
+    var userId: String?
     let platform: String
     let appVersion: String
     let iosVersion: String
@@ -77,6 +79,9 @@ struct AnalyticsBatch: Encodable {
     let batchId: String
     let sentAt: String
     let debug: Bool
+    /// true: the dashboard's live debug switch is on for this user. The events show up in
+    /// the Debug view AND count in Analytics (`debug: true` events do not count). nil = off.
+    let liveDebug: Bool?
     let debugDevice: DebugDevice?
     let events: [AnalyticsEvent]
 }

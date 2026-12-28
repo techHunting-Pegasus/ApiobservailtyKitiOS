@@ -10,7 +10,18 @@ import APIObservabilityKit
 
 @main
 struct observerdemoApp: App {
+
+    /// Stands in for the check a real app makes per user (its server, remote config or a
+    /// silent push). false = the SDK is never started, so nothing is captured or sent.
+    static let isSDKEnabled = true
+
     init() {
+        if Self.isSDKEnabled {
+            Self.startSDK()
+        }
+    }
+
+    private static func startSDK() {
         APIObservability.shared.start(
             configuration:
                 APIObservabilityConfiguration(

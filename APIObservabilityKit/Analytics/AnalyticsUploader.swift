@@ -39,7 +39,7 @@ struct AnalyticsUploader {
         do {
             request.httpBody = try JSONEncoder().encode(batch)
         } catch {
-            print("APIAnalytics: could not encode batch: \(error.localizedDescription)")
+            APIObservabilityLogger.write("APIAnalytics: could not encode batch: \(error.localizedDescription)")
             completion(.rejected)
             return
         }
@@ -50,10 +50,10 @@ struct AnalyticsUploader {
             case 200..<300:
                 completion(.accepted(status: status))
             case 400..<500 where status != 408 && status != 429:
-                print("APIAnalytics: batch rejected with HTTP \(status), events dropped")
+                APIObservabilityLogger.write("APIAnalytics: batch rejected with HTTP \(status), events dropped")
                 completion(.rejected)
             default:
-                print("APIAnalytics: upload failed (\(error?.localizedDescription ?? "HTTP \(status)")), will retry")
+                APIObservabilityLogger.write("APIAnalytics: upload failed (\(error?.localizedDescription ?? "HTTP \(status)")), will retry")
                 completion(.retryLater)
             }
         }.resume()

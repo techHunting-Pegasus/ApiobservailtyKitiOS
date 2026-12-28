@@ -39,13 +39,13 @@ enum AnalyticsCrashReporter {
 
     // MARK: - Install
 
-    /// Installs the handlers once. Safe to call again; later calls do nothing.
+    /// Installs the handlers once. Calling it again only turns recording back on after `disable`.
     static func install(markerURL: URL) {
+        // The path must exist as a C string before any crash: no allocation in a handler.
+        if crashMarkerPath == nil { crashMarkerPath = strdup(markerURL.path) }
         guard !installed else { return }
         installed = true
 
-        // The path must exist as a C string before any crash: no allocation in a handler.
-        crashMarkerPath = strdup(markerURL.path)
         prepareSignalHandlerBuffers()
 
         previousExceptionHandler = NSGetUncaughtExceptionHandler()
@@ -64,6 +64,13 @@ enum AnalyticsCrashReporter {
                 (previousActions + index).initialize(to: sigaction())
             }
         }
+    }
+
+    /// Stops recording crashes. The handlers stay installed and pass crashes on: taking them
+    /// out could remove handlers another crash reporter added after ours.
+    static func disable() {
+        // Not freed: a handler may be reading it at this moment.
+        crashMarkerPath = nil
     }
 
     // MARK: - Read on next launch
@@ -201,6 +208,9 @@ private func analyticsSignalHandler(
             close(fd)
         }
     }
+
+    // Let the console reader (another thread) save the app's last prints: they often say why it crashed.
+    if isConsoleCaptureActive { usleep(100_000) }
 
     // Hand the crash on: restore whatever was installed before us (the default action
     // if nothing was) and raise the signal again.

@@ -41,6 +41,11 @@ enum LeakDetector {
         _ = installSwizzles
     }
 
+    /// Stops reporting. The swizzles stay: removing them could break other swizzles added later.
+    static func disable() {
+        reportHandler = nil
+    }
+
     private static let installSwizzles: Void = {
         swizzleInitWithNibName()
         swizzleInitWithCoder()
@@ -51,7 +56,7 @@ enum LeakDetector {
 
     /// Saves where an app view controller was created. Called from the init swizzles.
     static func recordCreation(of controller: UIViewController) {
-        guard isAppClass(type(of: controller)) else { return }
+        guard reportHandler != nil, isAppClass(type(of: controller)) else { return }
         var buffer = [UnsafeMutableRawPointer?](repeating: nil, count: maxCreationFrames)
         let count = Int(backtrace(&buffer, Int32(maxCreationFrames)))
         let frames = buffer.prefix(count).compactMap { $0 }.map {

@@ -61,6 +61,11 @@ public struct APIAnalyticsConfiguration: Sendable {
     /// with no code; add `setPlayerContent(_:id:title:)` for readable names.
     public var autoTrackPlayers: Bool
 
+    /// Send this user's log lines to the dashboard's Realtime and Saved logs: `print`, `NSLog`,
+    /// `APILog`, API calls, events, screens, player, crashes. Passwords and tokens are masked.
+    /// `false` also turns off the dashboard's live debug switch for this app.
+    public var captureLogs: Bool
+
     public init(
         apiKey: String,
         endpoint: URL = URL(string: "https://api-observability-backend.onrender.com/api/v1/analytics/events")!,
@@ -74,7 +79,8 @@ public struct APIAnalyticsConfiguration: Sendable {
         logUploads: Bool = true,
         autoTrackPerformance: Bool = true,
         performanceProfiling: Bool = false,
-        autoTrackPlayers: Bool = true
+        autoTrackPlayers: Bool = true,
+        captureLogs: Bool = true
     ) {
         self.apiKey = apiKey
         self.endpoint = endpoint
@@ -89,5 +95,6 @@ public struct APIAnalyticsConfiguration: Sendable {
         self.autoTrackPerformance = autoTrackPerformance
         self.performanceProfiling = performanceProfiling
         self.autoTrackPlayers = autoTrackPlayers
+        self.captureLogs = captureLogs
     }
 }

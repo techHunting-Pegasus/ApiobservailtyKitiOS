@@ -356,6 +356,23 @@ enum PlayerTests {
         check(AnalyticsUserId.current(defaults: defaults) == nil, "empty id = logout")
         AnalyticsUserId.set(nil, defaults: defaults)
         check(AnalyticsUserId.current(defaults: defaults) == nil, "nil id = logout")
+        testConfiguredUser(defaults: defaults)
+    }
+
+    /// An app may name the user only in `APIObservabilityConfiguration`.
+    static func testConfiguredUser(defaults: UserDefaults) {
+        let configuration = APIObservabilityConfiguration(appUserId: "config_user", appUserEmail: "a@b.co")
+        func user() -> String? { AnalyticsUserId.current(defaults: defaults, configuration: configuration) }
+        func email() -> String? { AnalyticsUserId.currentEmail(defaults: defaults, configuration: configuration) }
+        check(user() == "config_user" && email() == "a@b.co", "the configuration's user")
+        AnalyticsUserId.set("user_42", defaults: defaults)
+        check(user() == "user_42" && email() == nil, "setUserId wins, without the other user's email")
+        AnalyticsUserId.set(nil, defaults: defaults)
+        APIObservability.shared.isUserLoggedOut = true
+        check(user() == nil && email() == nil, "logged out = guest, although the configuration has a user")
+        APIObservability.shared.start(configuration: APIObservabilityConfiguration(enabled: false))
+        check(user() == "config_user", "a new start uses its configuration's user again")
+        APIObservability.shared.stop()
     }
 
     static func testContentTags() {
