@@ -11,10 +11,8 @@ import Foundation
 @main
 enum HostSafetyTests {
 
-    static let kinds = [
-        "ok", "empty", "garbage", "cut-json", "html", "null", "huge-number", "deep", "too-deep",
-        "same-keys", "hang-up", "cut-off", "slow", "error500", "error401", "error429",
-    ]
+    static let normalKinds = ["ok", "empty", "html", "slow", "hang-up", "cut-off", "error500", "error401", "error429"]
+    static let badKinds = ["garbage", "cut-json", "null", "huge-number", "deep", "too-deep", "same-keys", "ok"]
 
     static func main() {
         let root = CommandLine.arguments[1]
@@ -23,11 +21,13 @@ enum HostSafetyTests {
         if tests.contains("network") {
             testNetworkTypeFromManyThreads()
         }
-        if tests.contains("requests") {
+        if tests.contains("cancel") {
             // Nothing listens on port 9: the SDK's own server is down.
-            testRequests(root: root, monitoringURL: "http://127.0.0.1:9/monitor", count: 6_000)
-            // The SDK's own server answers with garbage.
-            testRequests(root: root, monitoringURL: root + "/garbage", count: 1_000)
+            testRequests(normalKinds, root: root, monitoringURL: "http://127.0.0.1:9/monitor", count: 6_000)
+        }
+        if tests.contains("answers") {
+            // The SDK's own server answers with garbage too.
+            testRequests(badKinds, root: root, monitoringURL: root + "/garbage", count: 1_000)
         }
         if tests.contains("bodies") { testBadBodies() }
         if tests.contains("logs") { testUnreadableLogFile() }
@@ -44,7 +44,7 @@ enum HostSafetyTests {
     }
 
     /// Many requests at once; every second one is cancelled close to the moment it ends.
-    static func testRequests(root: String, monitoringURL: String, count: Int) {
+    static func testRequests(_ kinds: [String], root: String, monitoringURL: String, count: Int) {
         let sdk = APIObservability.shared
         sdk.start(configuration: .init(
             interval: 1, batchSize: 5, monitoringURL: URL(string: monitoringURL), logToConsole: false

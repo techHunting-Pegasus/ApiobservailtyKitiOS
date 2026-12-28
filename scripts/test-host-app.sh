@@ -2,14 +2,16 @@
 # Runs a small app with the WHOLE SDK in the iOS Simulator while everything goes
 # wrong (see Tests/HostApp/HostApp.swift), once with the SDK's server down and
 # once with a server that answers garbage. Needs one booted simulator.
+# ONLY_NORMAL_ANSWERS=1 leaves out answers with broken or extreme JSON.
 set -euo pipefail
 
 if [ "${1:-}" = "--with-server" ]; then # Second step, called below by the test server.
     APP_SERVER="$2"
     for sdk_server in "http://127.0.0.1:9" "$APP_SERVER/garbage"; do
         : > "$REPORT_FILE"
-        SIMCTL_CHILD_APP_SERVER="$APP_SERVER" SIMCTL_CHILD_SDK_SERVER="$sdk_server" \
+        env SIMCTL_CHILD_APP_SERVER="$APP_SERVER" SIMCTL_CHILD_SDK_SERVER="$sdk_server" \
             SIMCTL_CHILD_REPORT_FILE="$REPORT_FILE" \
+            ${ONLY_NORMAL_ANSWERS:+SIMCTL_CHILD_ONLY_NORMAL_ANSWERS=1} \
             xcrun simctl launch --terminate-running-process booted "$BUNDLE_ID" > /dev/null
         for _ in $(seq 1 240); do
             if grep -q "HOST APP PASS" "$REPORT_FILE"; then break; fi

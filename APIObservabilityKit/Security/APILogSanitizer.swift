@@ -9,6 +9,10 @@ import Foundation
 
 enum APILogSanitizer {
 
+    /// Each JSON level needs stack space, and a background thread has little of it:
+    /// an answer nested hundreds of levels deep would overflow it, which ends the app.
+    private static let maxJSONDepth = 64
+
     static func sanitizeHeaders(
         _ headers: [String: String]?,
         sensitiveKeys: Set<String>
@@ -95,8 +99,13 @@ enum APILogSanitizer {
 
     private static func sanitizeJSON(
         _ object: Any,
-        sensitiveKeys: Set<String>
+        sensitiveKeys: Set<String>,
+        depth: Int = 0
     ) -> Any {
+
+        guard depth < maxJSONDepth else {
+            return "[Omitted: nested too deep]"
+        }
 
         if let dictionary =
             object as? [String: Any] {
@@ -113,7 +122,8 @@ enum APILogSanitizer {
                     result[key] =
                         sanitizeJSON(
                             value,
-                            sensitiveKeys: sensitiveKeys
+                            sensitiveKeys: sensitiveKeys,
+                            depth: depth + 1
                         )
                 }
             }
@@ -126,7 +136,8 @@ enum APILogSanitizer {
             return array.map {
                 sanitizeJSON(
                     $0,
-                    sensitiveKeys: sensitiveKeys
+                    sensitiveKeys: sensitiveKeys,
+                    depth: depth + 1
                 )
             }
         }
