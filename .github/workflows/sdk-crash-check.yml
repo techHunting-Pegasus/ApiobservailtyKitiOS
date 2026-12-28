@@ -1,0 +1,49 @@
+# Temporary: runs the SDK's tests on a clean GitHub Mac.
+name: SDK crash check
+on: { push: { branches: [ci/sdk-crash-check] } }
+permissions: { contents: read }
+jobs:
+  check:
+    runs-on: macos-15
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: { code: [main, fixed] }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0, persist-credentials: false }
+      - name: Use the SDK code of main
+        if: matrix.code == 'main'
+        run: rm -rf APIObservabilityKit && git checkout origin/main -- APIObservabilityKit && git diff --stat origin/main -- APIObservabilityKit
+      - run: xcodebuild -version && xcrun swiftc -version
+      - name: ISO8601DateFormatter header
+        if: always()
+        run: grep -n -B8 '@interface NSISO8601DateFormatter' "$(xcrun --sdk iphonesimulator --show-sdk-path)/System/Library/Frameworks/Foundation.framework/Headers/NSISO8601DateFormatter.h"
+      - { name: bodies, if: always(), run: bash scripts/test-host-safety.sh bodies }
+      - { name: logs, if: always(), run: bash scripts/test-host-safety.sh logs }
+      - { name: requests, if: always(), run: bash scripts/test-host-safety.sh requests }
+      - name: data races
+        if: always()
+        run: |
+          set +e
+          SANITIZE=thread bash scripts/test-host-safety.sh network requests > race.txt 2>&1
+          echo "exit $?"; grep -c 'WARNING: ThreadSanitizer' race.txt; grep 'SUMMARY: ThreadSanitizer' race.txt | sort | uniq -c; grep -v '^$' race.txt | head -90; tail -5 race.txt
+          ! grep -q 'WARNING: ThreadSanitizer' race.txt
+      - { name: old tests networking, if: always(), run: bash scripts/test-networking.sh | grep PASS }
+      - { name: old tests crash, if: always(), run: bash scripts/test-crash-reporting.sh | tail -3 }
+      - { name: old tests user logs, if: always(), run: bash scripts/test-user-logs.sh | tail -3 }
+      - { name: old tests performance, if: always(), run: bash scripts/test-performance.sh | tail -3 }
+      - { name: old tests player, if: always(), run: bash scripts/test-player.sh | tail -3 }
+      - name: Xcode build of the package for iPhone, Release
+        if: always()
+        run: mkdir /tmp/pkg && cp -R Package.swift APIObservabilityKit /tmp/pkg/ && cd /tmp/pkg && xcodebuild -scheme APIObservabilityKit -destination 'generic/platform=iOS' -configuration Release CODE_SIGNING_ALLOWED=NO build 2>&1 | grep -E 'warning:|error:|BUILD' | sort -u | tail -40; test "${PIPESTATUS[0]}" = 0
+      - name: Boot a simulator
+        if: always()
+        run: |
+          ID=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print([d["udid"] for r in json.load(sys.stdin)["devices"].values() for d in r if "iPhone" in d["name"]][-1])')
+          xcrun simctl boot "$ID"; xcrun simctl bootstatus "$ID"
+      - { name: host app debug, if: always(), run: bash scripts/test-host-app.sh }
+      - { name: host app release, if: always(), env: { OPTIMIZE: -O }, run: bash scripts/test-host-app.sh }
+      - name: crash logs
+        if: always()
+        run: for f in ~/Library/Logs/DiagnosticReports/*.ips; do [ -f "$f" ] || continue; echo "== $f"; python3 -c 'import json,sys; t=open(sys.argv[1]).read().split("\n",1)[1]; d=json.loads(t); print(d.get("exception"), d.get("termination"), d.get("asi")); th=d["threads"][d.get("faultingThread",0)]; [print("  ", d["usedImages"][f["imageIndex"]].get("name"), f.get("symbol")) for f in th["frames"][:25]]' "$f"; done
