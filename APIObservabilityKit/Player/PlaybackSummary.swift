@@ -20,6 +20,9 @@ struct PlaybackSummary {
     static let minListedBufferMs = 1_000
     /// A wait that starts this soon after a seek is loading the new position, not a stall.
     static let seekWaitWindow: TimeInterval = 1.5
+    /// An item replaced this soon, before any frame and without an error, was swapped by
+    /// the app itself (for example a new item after a DRM or token refresh), not watched.
+    static let replacedGraceInterval: TimeInterval = 2
 
     let playbackId: String
     let startedAt: Date
@@ -129,6 +132,16 @@ struct PlaybackSummary {
     /// Worth uploading: play was asked for, or it failed. A player that was only
     /// prepared and never started (e.g. a paused preview) is not a playback.
     var isWorthReporting: Bool { playRequestedAt != nil || error != nil }
+
+    /// An item the app replaced right away, before any frame and without an error.
+    /// Dropped, so one video does not show up as extra 0 s rows. A longer startup
+    /// wait, an error, or anything that showed a frame is still reported.
+    func isAbandonedReplacement(endedAt: Date, reason: PlaybackEndReason) -> Bool {
+        reason == .replaced
+            && !hasPlayed
+            && error == nil
+            && endedAt.timeIntervalSince(startedAt) < Self.replacedGraceInterval
+    }
 
     /// The payload as if the playback ended now. Does not change the running summary,
     /// so it also serves the periodic checkpoint saved for a crash or kill.

@@ -5,7 +5,8 @@
 //  Finds every AVPlayer the app uses, with no code in the app: the first time a
 //  player gets an item or is told to play, `PlayerMonitor` starts watching it.
 //  Covers AVPlayerViewController, SwiftUI VideoPlayer, AVPlayerLayer and
-//  AVQueuePlayer, because they all go through these AVPlayer methods.
+//  AVQueuePlayer, because they all go through these AVPlayer methods:
+//  play(), the rate setter, playImmediately(atRate:) and replaceCurrentItem(with:).
 //
 //  Why these methods and not init: AVPlayer has several initializers and some
 //  are not overridable from Swift; every real playback calls one of these.
@@ -18,7 +19,7 @@ import ObjectiveC
 
 extension AVPlayer {
 
-    /// Swaps the three methods once. Safe to call many times.
+    /// Swaps the four methods once. Safe to call many times.
     static func enablePlayerObserverHooks() {
         _ = swizzleOnce
     }
@@ -26,6 +27,7 @@ extension AVPlayer {
     private static let swizzleOnce: Void = {
         exchange(#selector(AVPlayer.play), with: #selector(AVPlayer.apiobs_play))
         exchange(#selector(setter: AVPlayer.rate), with: #selector(AVPlayer.apiobs_setRate(_:)))
+        exchange(#selector(AVPlayer.playImmediately(atRate:)), with: #selector(AVPlayer.apiobs_playImmediately(atRate:)))
         exchange(#selector(AVPlayer.replaceCurrentItem(with:)), with: #selector(AVPlayer.apiobs_replaceCurrentItem(with:)))
     }()
 
@@ -49,6 +51,13 @@ extension AVPlayer {
 
     @objc private func apiobs_setRate(_ rate: Float) {
         apiobs_setRate(rate)
+        if rate != 0 {
+            PlayerMonitor.shared.track(self)
+        }
+    }
+
+    @objc private func apiobs_playImmediately(atRate rate: Float) {
+        apiobs_playImmediately(atRate: rate)
         if rate != 0 {
             PlayerMonitor.shared.track(self)
         }

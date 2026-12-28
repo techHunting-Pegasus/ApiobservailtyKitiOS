@@ -411,7 +411,7 @@ seeks, pauses, warnings, errors). Nothing is sent per second.
 ### How it works
 
 ```
-AVPlayer hooks (play / setRate / replaceCurrentItem) -> PlayerMonitor.track(player)
+AVPlayer hooks (play / setRate / playImmediately / replaceCurrentItem) -> PlayerMonitor.track(player)
 PlayerObserver (KVO timeControlStatus, currentItem, item status + notifications)
    -> PlayerMonitor (one serial utility queue) -> PlaybackSummary per player
    -> playback ends -> PlayerStore (disk, max 300) -> PlayerUploader (20 per POST)
@@ -421,6 +421,14 @@ PlayerObserver (KVO timeControlStatus, currentItem, item status + notifications)
 - A running playback is checkpointed to disk every 60 s; if the app is killed it is
   sent on the next launch as `app_killed`.
 - A player that is prepared but never asked to play is not reported.
+- An item the app replaces within 2 s, before any frame and without an error (for example
+  a new item after a DRM or token refresh), is not reported, so one video does not show
+  extra 0 s rows. Longer startup waits, errors and anything that showed a frame are reported.
+- `playImmediately(atRate:)` starts tracking just like `play()`.
+- The screen of a playback is the app's own screen: `AVPlayerViewController` (and its
+  subclasses) and overlays from Firebase In-App Messaging (`FIRIAM...`), Google Mobile Ads
+  (`GAD...`) and Google IMA (`IMA...`) are not logged as screens. In SwiftUI, add
+  `.trackScreen("Name")` to the screen that shows the player.
 - Uploads go to `POST /api/v1/player/playbacks` on the analytics host; failures retry
   with backoff (5 s up to 10 min). 2xx and 4xx (except 408/429) delete, others keep.
 - Over 300 pending playbacks (long offline), the oldest healthy ones are dropped first.
@@ -431,10 +439,10 @@ PlayerObserver (KVO timeControlStatus, currentItem, item status + notifications)
 bash scripts/test-player.sh
 ```
 
-Covers URL cleaning, error details, the buffering / seek / startup rules, the 30-event
-cap, the disk store and checkpoints, the uploader (batches of 20, keep/delete rules,
+Covers URL cleaning, error details, the buffering / seek / startup rules, the dropped
+instant replacements, the ignored overlay screens, the 30-event cap, the disk store and checkpoints, the uploader (batches of 20, keep/delete rules,
 backoff), the user ID, content tags, and a live `AVPlayer` playing a real audio file
-(ended) and a broken file (error). In `observerdemo`, **Player test** opens a screen with
+(ended), a broken file (error) and a player started only with `playImmediately(atRate:)`. In `observerdemo`, **Player test** opens a screen with
 a good stream, a 404 and a bad host, plus "Log in as user_42" / "Log out".
 
 ## Source code snippets and AI fix suggestions (optional)

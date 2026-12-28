@@ -31,6 +31,7 @@ xcrun swiftc -swift-version 5 -module-cache-path "$TEMP_DIR/module-cache" \
     APIObservabilityKit/Analytics/CrashContext.swift \
     APIObservabilityKit/Analytics/CrashReportUploader.swift \
     APIObservabilityKit/Analytics/AnalyticsUserId.swift \
+    APIObservabilityKit/Analytics/AnalyticsScreenFilter.swift \
     APIObservabilityKit/Performance/*.swift \
     $PLAYER_SOURCES \
     Tests/Support/DeviceInfo.swift Tests/PlayerTests.swift \

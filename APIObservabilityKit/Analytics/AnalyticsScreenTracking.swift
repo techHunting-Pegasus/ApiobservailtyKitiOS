@@ -9,6 +9,9 @@
 #if canImport(UIKit)
 import SwiftUI
 import UIKit
+#if canImport(AVKit)
+import AVKit
+#endif
 
 /// Adopt in a UIKit view controller to rename its screen, or return nil to skip it.
 public protocol AnalyticsScreenNaming {
@@ -47,8 +50,10 @@ extension UIViewController {
         }
     }
 
-    /// The app's own screens only: no containers, no Apple-internal controllers and
-    /// no generic SwiftUI hosting controllers (their names are not meaningful).
+    /// The app's own screens only: no containers, no Apple-internal controllers,
+    /// no generic SwiftUI hosting controllers (their names are not meaningful),
+    /// no video player controllers (the screen that opened the player is the real one)
+    /// and no overlays or ads (see `AnalyticsScreenFilter`).
     private var automaticScreenName: String? {
         if let named = self as? AnalyticsScreenNaming {
             return named.analyticsScreenName
@@ -57,11 +62,15 @@ extension UIViewController {
             || self is UIPageViewController || self is UISplitViewController {
             return nil
         }
+        #if canImport(AVKit)
+        if self is AVPlayerViewController { return nil }
+        #endif
         let className = String(describing: type(of: self))
         let bundlePath = Bundle(for: type(of: self)).bundlePath
         guard
             !className.contains("<"),
             !className.hasPrefix("_"),
+            !AnalyticsScreenFilter.isIgnoredScreenClass(className),
             !bundlePath.contains("/System/Library/"),
             !bundlePath.hasPrefix("/usr/lib")
         else {

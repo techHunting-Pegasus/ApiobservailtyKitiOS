@@ -230,7 +230,7 @@ final class PlayerMonitor: @unchecked Sendable {
     private func finish(key: String, reason: PlaybackEndReason, at date: Date) {
         guard var summary = players[key]?.summary, let store else { return }
         players[key]?.summary = nil
-        guard summary.isWorthReporting else {
+        guard summary.isWorthReporting, !summary.isAbandonedReplacement(endedAt: date, reason: reason) else {
             store.removeCheckpoint(playbackId: summary.playbackId)
             return
         }

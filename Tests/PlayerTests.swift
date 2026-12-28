@@ -77,6 +77,8 @@ enum PlayerTests {
         testSummarySeeksAndShortBuffers()
         testSummaryErrorsAndEventCap()
         testSummaryWorthReporting()
+        testAbandonedReplacement()
+        testIgnoredScreenClasses()
         testPayloadJSON()
         testStoreCapKeepsProblems(directory)
         testCheckpointRecovery(directory)
@@ -88,6 +90,8 @@ enum PlayerTests {
         testContentTags()
         try testLivePlayback(directory)
         try testLiveFailure(directory)
+        // Last: it starts PlayerMonitor.shared (the hooks report to it), which the tests above do not use.
+        try testLivePlayImmediately(directory)
         print("Player tests passed")
     }
 
@@ -194,6 +198,32 @@ enum PlayerTests {
         var asked = PlaybackSummary(startedAt: at(0), url: "u")
         asked.playerWaiting(at: at(1))
         check(asked.isWorthReporting, "startup failure must be reported")
+    }
+
+    static func testAbandonedReplacement() {
+        var instant = PlaybackSummary(startedAt: at(0), url: "u")
+        instant.playerWaiting(at: at(0.2))
+        check(instant.isAbandonedReplacement(endedAt: at(1.5), reason: .replaced), "replaced < 2 s with no frame must be dropped")
+        check(!instant.isAbandonedReplacement(endedAt: at(1.5), reason: .closed), "only a replaced item is dropped")
+        check(!instant.isAbandonedReplacement(endedAt: at(5), reason: .replaced), "startup wait > 2 s must be reported")
+
+        var failed = instant
+        failed.recordError(PlayerErrorPayload(domain: "AVFoundationErrorDomain", code: -11800), at: at(1))
+        check(!failed.isAbandonedReplacement(endedAt: at(1.5), reason: .replaced), "replaced < 2 s with an error must be reported")
+
+        var watched = PlaybackSummary(startedAt: at(0), url: "u")
+        watched.playerWaiting(at: at(0.1))
+        watched.playerPlaying(at: at(0.5))
+        check(!watched.isAbandonedReplacement(endedAt: at(1.5), reason: .replaced), "replaced after the first frame must be reported")
+    }
+
+    static func testIgnoredScreenClasses() {
+        for name in ["FIRIAMCardViewController", "GADFullScreenAdViewController", "IMAAdViewController"] {
+            check(AnalyticsScreenFilter.isIgnoredScreenClass(name), "\(name) should not be a screen")
+        }
+        for name in ["AOLVideoDetailViewController", "HomeViewController", "Gadget"] {
+            check(!AnalyticsScreenFilter.isIgnoredScreenClass(name), "\(name) wrongly ignored")
+        }
     }
 
     static func testPayloadJSON() {
@@ -412,6 +442,29 @@ enum PlayerTests {
         check(result.endReason == .error && result.error != nil, "live failure: \(result.endReason) \(String(describing: result.error))")
         check(result.error?.domain != nil, "live failure: error without domain")
         print("  live failure captured: \(result.error?.domain ?? "") \(result.error?.code ?? 0) \(result.error?.message ?? "")")
+    }
+}
+
+extension PlayerTests {
+    /// A player started only with playImmediately(atRate:) (no play(), no rate setter)
+    /// is still found by the hooks and reported.
+    static func testLivePlayImmediately(_ directory: URL) throws {
+        let wav = directory.appendingPathComponent("silence-immediate.wav")
+        try writeSilentWAV(to: wav)
+        // Made before the shared monitor starts, so creating it and setting its item track nothing:
+        // only the playImmediately call below can.
+        let player = AVPlayer(url: wav)
+        player.isMuted = true
+        let support = directory.appendingPathComponent("shared-\(UUID().uuidString)")
+        PlayerMonitor.shared.start(.init(apiKey: "obs_test", url: URL(string: "https://mock/s500/player/playbacks")!,
+                                         device: device, supportDirectory: support, screenName: { "PlayerScreen" }, session: mockSession))
+        let store = PlayerStore(supportDirectory: support)
+        player.playImmediately(atRate: 1)
+
+        guard let result = waitForPlayback(PlayerMonitor.shared, store, seconds: 10) else {
+            return check(false, "playImmediately: no playback finished within 10 s")
+        }
+        check(result.endReason == .ended && result.url == "file:///silence-immediate.wav", "playImmediately: \(result.endReason) \(result.url)")
     }
 }
 
