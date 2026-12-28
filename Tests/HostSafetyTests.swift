@@ -102,6 +102,12 @@ enum HostSafetyTests {
             thread.start()
             done.wait()
         }
+        // Brackets inside a text are not levels: such a body is still logged and masked.
+        let brackets = #"{"text": "\""# + String(repeating: "[", count: 200) + #"", "password": "secret"}"#
+        let logged = APILogSanitizer.sanitizeBody(Data(brackets.utf8), sensitiveKeys: ["password"], maxSize: 1_000_000)
+        guard logged?.contains("[[[") == true, logged?.contains("secret") == false else {
+            fatalError("A normal body with brackets was not logged correctly")
+        }
         print("ok: bad bodies")
     }
 

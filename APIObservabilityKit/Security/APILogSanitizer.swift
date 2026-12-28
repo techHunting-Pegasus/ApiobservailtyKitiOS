@@ -9,8 +9,8 @@ import Foundation
 
 enum APILogSanitizer {
 
-    /// Each JSON level needs stack space, and a background thread has little of it:
-    /// an answer nested hundreds of levels deep would overflow it, which ends the app.
+    /// Reading JSON needs stack space for each level, and a background thread has little
+    /// of it: a body nested hundreds of levels deep would overflow it, which ends the app.
     private static let maxJSONDepth = 64
 
     static func sanitizeHeaders(
@@ -55,6 +55,10 @@ enum APILogSanitizer {
         // }
         let limitedData = data
 
+        guard !isNestedTooDeep(limitedData) else {
+            return "[Body omitted: nested too deep]"
+        }
+
         guard let object =
                 try? JSONSerialization.jsonObject(
                     with: limitedData
@@ -97,15 +101,32 @@ enum APILogSanitizer {
         )
     }
 
+    /// Counts open brackets outside of texts, without reading the JSON itself.
+    private static func isNestedTooDeep(_ data: Data) -> Bool {
+        var depth = 0
+        var isInText = false
+        var isEscaped = false
+        for byte in data {
+            if isEscaped {
+                isEscaped = false
+                continue
+            }
+            switch byte {
+            case UInt8(ascii: "\\"): isEscaped = isInText
+            case UInt8(ascii: "\""): isInText.toggle()
+            case UInt8(ascii: "["), UInt8(ascii: "{"): if !isInText { depth += 1 }
+            case UInt8(ascii: "]"), UInt8(ascii: "}"): if !isInText { depth -= 1 }
+            default: break
+            }
+            if depth > maxJSONDepth { return true }
+        }
+        return false
+    }
+
     private static func sanitizeJSON(
         _ object: Any,
-        sensitiveKeys: Set<String>,
-        depth: Int = 0
+        sensitiveKeys: Set<String>
     ) -> Any {
-
-        guard depth < maxJSONDepth else {
-            return "[Omitted: nested too deep]"
-        }
 
         if let dictionary =
             object as? [String: Any] {
@@ -122,8 +143,7 @@ enum APILogSanitizer {
                     result[key] =
                         sanitizeJSON(
                             value,
-                            sensitiveKeys: sensitiveKeys,
-                            depth: depth + 1
+                            sensitiveKeys: sensitiveKeys
                         )
                 }
             }
@@ -136,8 +156,7 @@ enum APILogSanitizer {
             return array.map {
                 sanitizeJSON(
                     $0,
-                    sensitiveKeys: sensitiveKeys,
-                    depth: depth + 1
+                    sensitiveKeys: sensitiveKeys
                 )
             }
         }
