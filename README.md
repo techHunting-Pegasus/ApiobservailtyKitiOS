@@ -590,6 +590,33 @@ disabled uploads without contacting production APIs. They also verify actual
 monitoring JSON and console output for all 16 upload field combinations, with
 opposite console settings, and upload of a failed HTTP response.
 
+## Run host safety tests (the SDK must never crash the app)
+
+```sh
+bash scripts/test-host-safety.sh                  # all groups, on macOS, about a minute
+SANITIZE=thread bash scripts/test-host-safety.sh cancel   # also reports data races
+bash scripts/test-host-app.sh                     # whole SDK in a small app, needs one booted simulator
+```
+
+| Group | What goes wrong in the test |
+| --- | --- |
+| `network` | The network changes while requests are being recorded |
+| `cancel` | 6,000 requests, half of them cancelled, with the SDK's server down |
+| `answers` | Empty, broken and extreme JSON answers |
+| `bodies` | Request bodies with numbers that are too large and very deep nesting |
+| `logs` | A saved log file that can be neither read nor deleted |
+
+What the SDK does in these cases:
+
+- State shared by `stopLoading` and the URLSession callbacks is read and changed under `stateLock`,
+  because a cancelled request runs both at the same time.
+- A body nested more than 64 levels is sent as `[Body omitted: nested too deep]`. Apple's JSON parser
+  overflows the small stack of a background thread on such bodies.
+- A damaged log file or a full disk makes the uploader wait or stop; it does not try again at once.
+
+Known limits: the SDK is tested in the app itself, not in app extensions, and for captured requests the
+app's own authentication delegate (such as certificate pinning) is not called.
+
 ## Build the XCFramework
 
 The framework can be built for both physical iOS devices and the iOS Simulator
