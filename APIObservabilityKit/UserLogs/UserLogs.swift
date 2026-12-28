@@ -153,7 +153,9 @@ final class UserLogs: @unchecked Sendable {
         guard !isUploading, let settings, let store, let file = store.nextFile() else { return }
         guard let content = store.read(file) else {
             store.remove(file) // Damaged: it would block the files after it.
-            return uploadNextFile()
+            // Later, not now: a file that cannot be deleted either would repeat this forever.
+            failures += 1
+            return scheduleUpload()
         }
         let batch = UserLogBatch(
             installId: settings.installId,

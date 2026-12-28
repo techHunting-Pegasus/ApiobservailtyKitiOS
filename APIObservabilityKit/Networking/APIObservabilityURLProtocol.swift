@@ -12,9 +12,12 @@ final class APIObservabilityURLProtocol: URLProtocol, @unchecked Sendable {
     private static let handledKey =
         "APIObservabilityURLProtocolHandled"
 
-    private var dataTask: URLSessionDataTask?
+    /// `stopLoading` runs on the URL loading thread and the session callbacks on the
+    /// session's own queue, often at the same moment (a request that ends or is
+    /// cancelled). Without the lock both could release the same object: a crash.
+    private let stateLock = NSLock()
 
-    private var session: URLSession?
+    private var session: URLSession? // Guarded by stateLock.
 
     private var startDate: Date?
 
@@ -30,7 +33,7 @@ final class APIObservabilityURLProtocol: URLProtocol, @unchecked Sendable {
 
     private var requestBodyData: Data?
     private var requestBodyTruncated = false
-    private var forwardedBodyFileURL: URL?
+    private var forwardedBodyFileURL: URL? // Guarded by stateLock.
 
     override class func canInit(
         with request: URLRequest
@@ -112,25 +115,28 @@ final class APIObservabilityURLProtocol: URLProtocol, @unchecked Sendable {
             delegateQueue: nil
         )
 
-        self.session = session
+        stateLock.withLock { self.session = session }
 
-        dataTask = session.dataTask(
+        session.dataTask(
             with: mutableRequest as URLRequest
-        )
-
-        dataTask?.resume()
+        ).resume()
     }
 
     override func stopLoading() {
 
-        dataTask?.cancel()
-
-        dataTask = nil
-
-        session?.invalidateAndCancel()
-
-        session = nil
+        // Also cancels the session's task.
+        takeSession()?.invalidateAndCancel()
         removeForwardedBodyFile()
+    }
+
+    /// Returns the session and forgets it, so only one thread ever cleans it up.
+    /// nil when the other thread was first.
+    private func takeSession() -> URLSession? {
+        stateLock.withLock {
+            let current = session
+            session = nil
+            return current
+        }
     }
 
     private func prepareRequestBody(_ forwardedRequest: NSMutableURLRequest) throws {
@@ -151,7 +157,7 @@ final class APIObservabilityURLProtocol: URLProtocol, @unchecked Sendable {
         // retain an unbounded upload in memory. Forward a fresh stream afterward.
         let fileURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("api-observability-body-\(UUID().uuidString)")
-        forwardedBodyFileURL = fileURL
+        stateLock.withLock { forwardedBodyFileURL = fileURL }
         guard FileManager.default.createFile(
             atPath: fileURL.path, contents: nil, attributes: [.posixPermissions: 0o600]
         ), let output = OutputStream(url: fileURL, append: false) else {
@@ -185,9 +191,13 @@ final class APIObservabilityURLProtocol: URLProtocol, @unchecked Sendable {
     }
 
     private func removeForwardedBodyFile() {
-        if let fileURL = forwardedBodyFileURL {
-            try? FileManager.default.removeItem(at: fileURL)
+        let fileURL = stateLock.withLock {
+            let current = forwardedBodyFileURL
             forwardedBodyFileURL = nil
+            return current
+        }
+        if let fileURL {
+            try? FileManager.default.removeItem(at: fileURL)
         }
     }
 
@@ -250,6 +260,7 @@ final class APIObservabilityURLProtocol: URLProtocol, @unchecked Sendable {
     }
 
     private func captureResponse(
+        response: HTTPURLResponse?,
         error: Error?
     ) {
 
@@ -263,9 +274,6 @@ final class APIObservabilityURLProtocol: URLProtocol, @unchecked Sendable {
             completedAt.timeIntervalSince(
                 startedAt
             )
-
-        let response =
-            dataTask?.response as? HTTPURLResponse
 
         guard let configuration = captureConfiguration,
               APIObservability.shared.configuration?.enabled == true else {
@@ -458,8 +466,14 @@ extension APIObservabilityURLProtocol:
     ) {
 
         captureResponse(
+            response: task.response as? HTTPURLResponse,
             error: error
         )
+        session.finishTasksAndInvalidate()
+        removeForwardedBodyFile()
+
+        // Already stopped (cancelled by the app): the client must not be called any more.
+        guard takeSession() != nil else { return }
 
         if let error {
 
@@ -475,10 +489,5 @@ extension APIObservabilityURLProtocol:
                 self
             )
         }
-
-        session.finishTasksAndInvalidate()
-        self.dataTask = nil
-        self.session = nil
-        removeForwardedBodyFile()
     }
 }

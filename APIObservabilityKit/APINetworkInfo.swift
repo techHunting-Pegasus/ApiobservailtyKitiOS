@@ -13,13 +13,16 @@ final class APINetworkInfo {
         qos: .utility
     )
 
-    private var currentPath: NWPath?
+    /// Written on `queue`, read by every finished API request on other threads.
+    private let pathLock = NSLock()
+    private var currentPath: NWPath? // Guarded by pathLock.
 
     private init() {
         monitor.pathUpdateHandler = { [weak self] path in
             guard let self else { return }
-            let previousType = self.currentPath == nil ? nil : self.networkType
-            self.currentPath = path
+            let isFirstPath = self.pathLock.withLock { self.currentPath == nil }
+            let previousType = isFirstPath ? nil : self.networkType
+            self.pathLock.withLock { self.currentPath = path }
             if previousType != self.networkType {
                 UserLogs.shared.add(.system, .info, "Network: \(self.networkType)")
             }
@@ -29,7 +32,7 @@ final class APINetworkInfo {
     }
 
     var networkType: String {
-        guard let path = currentPath else {
+        guard let path = pathLock.withLock({ currentPath }) else {
             return "Unknown"
         }
 

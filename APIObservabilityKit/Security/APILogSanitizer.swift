@@ -72,7 +72,10 @@ enum APILogSanitizer {
                 sensitiveKeys: sensitiveKeys
             )
 
-        guard let output =
+        // `data(withJSONObject:)` does not throw for values JSON cannot hold (e.g. an
+        // infinite number): it raises an exception that ends the app. So ask first.
+        guard JSONSerialization.isValidJSONObject(sanitized),
+              let output =
                 try? JSONSerialization.data(
                     withJSONObject: sanitized,
                     options: [

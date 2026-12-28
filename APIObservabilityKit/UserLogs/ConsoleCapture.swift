@@ -81,6 +81,9 @@ final class ConsoleCapture: @unchecked Sendable {
             return nil
         }
         let (readEnd, writeEnd) = (ends[0], ends[1])
+        // A write to a closed pipe or console must fail quietly, not end the app with SIGPIPE.
+        _ = fcntl(writeEnd, F_SETNOSIGPIPE, 1)
+        _ = fcntl(console, F_SETNOSIGPIPE, 1)
         dup2(writeEnd, descriptor)
         close(writeEnd) // `descriptor` is now the pipe's only writer.
 
@@ -89,6 +92,7 @@ final class ConsoleCapture: @unchecked Sendable {
         var buffer = [UInt8](repeating: 0, count: 64 * 1024)
         reader.setEventHandler {
             let count = read(readEnd, &buffer, buffer.count)
+            if count < 0 && (errno == EINTR || errno == EAGAIN) { return } // Called again when there is data.
             guard count > 0 else {
                 reader.cancel()
                 return

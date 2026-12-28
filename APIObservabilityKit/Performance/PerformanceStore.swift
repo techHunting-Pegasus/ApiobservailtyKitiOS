@@ -41,17 +41,21 @@ struct PerformanceStore {
         write(Array((loadSamples() + samples).suffix(Self.maxSamples)))
     }
 
-    /// Removes uploaded (or rejected) samples by id.
-    func removeSamples(ids: Set<String>) {
+    /// Removes uploaded (or rejected) samples by id. false when the file could not be written.
+    @discardableResult
+    func removeSamples(ids: Set<String>) -> Bool {
         write(loadSamples().filter { !ids.contains($0.sampleId) })
     }
 
-    private func write(_ samples: [PerformanceSample]) {
+    @discardableResult
+    private func write(_ samples: [PerformanceSample]) -> Bool {
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try JSONEncoder().encode(samples).write(to: samplesURL, options: .atomic)
+            return true
         } catch {
             APIObservabilityLogger.log("APIAnalytics: could not save performance samples: \(error.localizedDescription)")
+            return false
         }
     }
 

@@ -59,7 +59,8 @@ struct PerformanceUploader {
                 let shouldDelete = CrashReportUploader.shouldDelete(status: status)
                 Self.log("\(batch.count) performance sample(s)", status: status, error: error)
                 guard shouldDelete else { return done() }
-                store.removeSamples(ids: Set(batch.map(\.sampleId)))
+                // Disk full: the same samples would be sent again and again without a pause.
+                guard store.removeSamples(ids: Set(batch.map(\.sampleId))) else { return done() }
                 self.uploadNextSampleBatch(from: store, queue: queue, done: done)
             }
         }

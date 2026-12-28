@@ -75,6 +75,12 @@ public final class APIAnalytics: @unchecked Sendable {
     /// Main thread. `stop()` turns everything off again.
     @MainActor
     public func start(configuration: APIAnalyticsConfiguration) {
+        // The properties can be changed after `init`, which checks them: a batch size
+        // below 1 would crash `prefix`, a zero interval would run the timer nonstop.
+        var configuration = configuration
+        configuration.batchSize = max(1, configuration.batchSize)
+        configuration.flushInterval = max(1, configuration.flushInterval)
+
         #if canImport(UIKit)
         let isInBackground = UIApplication.shared.applicationState == .background
         #else
