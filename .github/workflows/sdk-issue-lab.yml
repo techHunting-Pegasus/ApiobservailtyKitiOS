@@ -1,0 +1,14 @@
+# Temporary: measures SDK behaviour on a clean GitHub Mac. Never merge this branch.
+name: SDK issue lab
+on: { push: { branches: [ci/sdk-crash-check] } }
+permissions: { contents: read }
+jobs:
+  lab:
+    name: ${{ matrix.part }}
+    runs-on: macos-15
+    timeout-minutes: 25
+    strategy: { fail-fast: false, matrix: { part: [net, app, sim] } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - run: bash lab/run.sh ${{ matrix.part }}
