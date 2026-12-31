@@ -171,6 +171,14 @@ final class AppDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
             try? await Task.sleep(nanoseconds: 300_000_000); t.cancel(); _ = await t.value
             for x in await logs("/slow") { report("17 cancelled request in log", short(x)) }
             _ = await call(.shared, "http://127.0.0.1:1/dead"); for x in await logs("/dead") { report("10 log text", short(x)) }
+        case "timeout":
+            for i in 0..<4 { _ = await call(.shared, root + "/slow?t=4&r=\(i)", timeout: 1) }
+            let c = URLSessionConfiguration.default; c.timeoutIntervalForRequest = 1
+            let s = session(c)
+            for i in 0..<4 { _ = try? await s.data(from: URL(string: root + "/slow?t=4&s=\(i)")!) }
+            let t = Task { await call(.shared, root + "/slow?t=3&cancel") }
+            try? await Task.sleep(nanoseconds: 300_000_000); t.cancel(); _ = await t.value
+            for x in await logs("/slow") { report("17 log", short(x)) }
         case "fullbody":
             for n in [20_000, 60_000, 120_000] {
                 let r = await call(.shared, root + "/big?n=\(n)", timeout: 30)

@@ -11,4 +11,5 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
-      - run: bash lab/run.sh ${{ matrix.part }}
+      - env: { ONLY: timeout }
+        run: bash lab/run.sh ${{ matrix.part }}

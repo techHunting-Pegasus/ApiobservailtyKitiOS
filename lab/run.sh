@@ -34,7 +34,9 @@ go() {
     env CFFIXED_USER_HOME="$W/home" TMPDIR="$W/tmp/" ${e[@]+"${e[@]}"} perl -e 'alarm 150; exec @ARGV' "./$bin" "$@" 2>&1 >/dev/null | grep -aE '^R\||sender:|Fatal' | cut -c1-230
   fi
 }
-if [ "$1" = net ] || [ "$1" = sim ]; then
+if [ -n "${ONLY:-}" ]; then
+  for b in now trial; do serve; go "$ONLY | $b" lab-$b CHALLENGE=direct -- sdk http://127.0.0.1:$H https://127.0.0.1:$S $ONLY; done
+elif [ "$1" = net ] || [ "$1" = sim ]; then
   CASES="redirect post307 cache"; [ "$1" = sim ] && CASES="cookies login certificate redirect post307 cache connections"
   for c in $CASES; do
     serve; go "$c | without SDK" lab-now -- none http://127.0.0.1:$H https://127.0.0.1:$S $c

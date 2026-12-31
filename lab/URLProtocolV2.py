@@ -117,6 +117,12 @@ s = s[:d] + r'''extension APIObservabilityURLProtocol {
         guard !isLogged else { return }
         isLogged = true
         let completedAt = Date()
+        // The app's own timeout reaches the SDK as a cancel: the elapsed time tells them apart.
+        var error = error
+        if (error as? URLError)?.code == .cancelled, let startDate,
+           completedAt.timeIntervalSince(startDate) >= request.timeoutInterval * 0.98 {
+            error = URLError(.timedOut)
+        }
         Self.logQueue.async { self.captureResponse(response: response, error: error, completedAt: completedAt) }
     }
 
