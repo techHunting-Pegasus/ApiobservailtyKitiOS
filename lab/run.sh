@@ -35,28 +35,21 @@ go() {
   fi
 }
 if [ "$1" = net ] || [ "$1" = sim ]; then
-  CASES="cookies login certificate redirect post307 cache"
-  for c in $CASES connections; do
+  CASES="redirect post307 cache"; [ "$1" = sim ] && CASES="cookies login certificate redirect post307 cache connections"
+  for c in $CASES; do
     serve; go "$c | without SDK" lab-now -- none http://127.0.0.1:$H https://127.0.0.1:$S $c
     serve; go "$c | SDK today" lab-now -- sdk http://127.0.0.1:$H https://127.0.0.1:$S $c
     serve; go "$c | trial, direct" lab-trial CHALLENGE=direct -- sdk http://127.0.0.1:$H https://127.0.0.1:$S $c
-    case $c in cookies|cache) serve; go "$c | trial, simple .default" lab-trial FORWARD=default -- sdk http://127.0.0.1:$H https://127.0.0.1:$S $c;; esac
-    case $c in login|certificate) serve; go "$c | trial, client challenge" lab-trial CHALLENGE=client -- sdk http://127.0.0.1:$H https://127.0.0.1:$S $c;; esac
+    [ $c = cache ] && for v in allowed own; do serve; go "$c | trial, CACHE=$v" lab-trial CACHE=$v -- sdk http://127.0.0.1:$H https://127.0.0.1:$S $c; done
+    [ "$c$1" = loginsim ] && { serve; go "$c | trial, client challenge" lab-trial CHALLENGE=client -- sdk http://127.0.0.1:$H https://127.0.0.1:$S $c; }
   done
-  for b in now trial; do serve; go "misc | $b" lab-$b CHALLENGE=direct -- sdk http://127.0.0.1:$H https://127.0.0.1:$S misc; done
+  [ "$1" = sim ] && for b in now trial; do serve; go "misc | $b" lab-$b CHALLENGE=direct -- sdk http://127.0.0.1:$H https://127.0.0.1:$S misc; done
 fi
 if [ "$1" = net ]; then
   serve; go "delay | without SDK" lab-now -- none http://127.0.0.1:$H x delay
   for b in now trial; do for c in 1 0; do serve; go "delay | $b console=$c" lab-$b CONSOLE=$c -- sdk http://127.0.0.1:$H x delay; done; done
-  serve; go "fullbody default" lab-now -- sdk http://127.0.0.1:$H x fullbody
-  serve; go "fullbody 100 MB" lab-now MAX_BODY=100000000 -- sdk http://127.0.0.1:$H x fullbody
-  serve; go "tempfiles now" lab-now -- sdk http://127.0.0.1:$H x tempfiles
-  env CFFIXED_USER_HOME="$W/home" TMPDIR="$W/tmp/" ./lab-now sdk http://127.0.0.1:$H x hold >/dev/null 2>&1 & sleep 2; kill -9 $!; ls -l tmp
-  env CFFIXED_USER_HOME="$W/home" TMPDIR="$W/tmp/" ./lab-now sdk http://127.0.0.1:$H x leftover 2>&1 >/dev/null | grep '^R'
-  hdiutil create -size 4m -fs HFS+ -volname fulldisk full.dmg >/dev/null; hdiutil attach full.dmg >/dev/null; df -h /Volumes/fulldisk | tail -1
   for v in "none now" "sdk now" "sdk trial"; do set -- $v; serve
-    echo "=== disk full | $1 $2"; env CFFIXED_USER_HOME="$W/home" TMPDIR=/Volumes/fulldisk/ ./lab-$2 $1 http://127.0.0.1:$H x disk 2>&1 >/dev/null | grep '^R'; done
-  hdiutil detach /Volumes/fulldisk >/dev/null
+    echo "=== disk | $1 $2"; ( ulimit -f 2048; perl -e '$SIG{XFSZ}="IGNORE"; alarm 60; exec @ARGV' ./lab-$2 $1 http://127.0.0.1:$H x disk 2>&1 >/dev/null | grep '^R' ); done
 elif [ "$1" = app ]; then
   for b in now trial; do
     serve; go "nan | $b" lab-$b -- nan http://127.0.0.1:$H

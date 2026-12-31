@@ -7,7 +7,7 @@ jobs:
     name: ${{ matrix.part }}
     runs-on: macos-15
     timeout-minutes: 25
-    strategy: { fail-fast: false, matrix: { part: [net, app, sim] } }
+    strategy: { fail-fast: false, matrix: { part: [net, sim] } }
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }

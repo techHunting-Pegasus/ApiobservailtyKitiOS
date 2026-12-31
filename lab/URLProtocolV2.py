@@ -18,7 +18,7 @@ end = s.index("    private func prepareRequestBody")
 s = s[:start] + '''        let sessionId = mutableRequest.value(forHTTPHeaderField: ForwardingSession.idHeader)
         mutableRequest.setValue(nil, forHTTPHeaderField: ForwardingSession.idHeader)
         let forwarding = ForwardingSession.find(sessionId)
-        appDelegate = forwarding.appDelegate
+        appDelegate = self.task?.delegate ?? forwarding.appDelegate
         let task = forwarding.start(mutableRequest as URLRequest, for: self)
         stateLock.withLock { forwardedTask = task }
         task.resume()
@@ -30,7 +30,7 @@ s = s[:start] + '''        let sessionId = mutableRequest.value(forHTTPHeaderFie
             return forwardedTask
         }
         task?.cancel()
-        if !handedOverBody { removeForwardedBodyFile() }
+        removeForwardedBodyFile()
     }
 
     private var stopped: Bool { stateLock.withLock { isStopped } }
@@ -38,27 +38,14 @@ s = s[:start] + '''        let sessionId = mutableRequest.value(forHTTPHeaderFie
 ''' + s[end:]
 s = s.replace("    private var session: URLSession? // Guarded by stateLock.\n", '''    private var forwardedTask: URLSessionTask? // Guarded by stateLock.
     private var isStopped = false // Guarded by stateLock.
-    private var handedOverBody = false
     private var isLogged = false
-    private var addedRequestId = false
     private weak var appDelegate: URLSessionDelegate?
     private var challengeSender: ChallengeSender?
-    static let bodyFileKey = "APIObservabilityBodyFile"
     static let logQueue = DispatchQueue(label: "com.apiobservability.log-builder", qos: .utility)
 ''')
-s = s.replace("            mutableRequest.setValue(\n                requestId,", "            addedRequestId = true\n            mutableRequest.setValue(\n                requestId,")
 
 # --- body: reuse after a redirect (14), memory when the disk is full (3)
-s = s.replace("        guard let stream = request.httpBodyStream else { return }\n", '''        if let path = URLProtocol.property(forKey: Self.bodyFileKey, in: request) as? String {
-            let fileURL = URL(fileURLWithPath: path)
-            stateLock.withLock { forwardedBodyFileURL = fileURL }
-            let body = (try? Data(contentsOf: fileURL, options: .alwaysMapped)) ?? Data()
-            requestBodyTruncated = body.count > configuration.maxBodySize
-            requestBodyData = Data(body.prefix(configuration.maxBodySize))
-            forwardedRequest.httpBodyStream = InputStream(url: fileURL)
-            return
-        }
-        guard let stream = request.httpBodyStream else { return }
+s = s.replace("        guard let stream = request.httpBodyStream else { return }\n", '''        guard let stream = request.httpBodyStream else { return }
 ''')
 a = s.index("        guard FileManager.default.createFile("); b = s.index("        forwardedRequest.httpBodyStream = InputStream(url: fileURL)\n    }")
 s = s[:a] + '''        FileManager.default.createFile(atPath: fileURL.path, contents: nil, attributes: [.posixPermissions: 0o600])
@@ -135,7 +122,8 @@ s = s[:d] + r'''extension APIObservabilityURLProtocol {
 
     func received(_ response: URLResponse) {
         guard !stopped else { return }
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        let policy: URLCache.StoragePolicy = ProcessInfo.processInfo.environment["CACHE"] == "allowed" ? .allowed : .notAllowed
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: policy)
     }
 
     func received(_ data: Data) {
@@ -155,26 +143,19 @@ s = s[:d] + r'''extension APIObservabilityURLProtocol {
             if let error { client?.urlProtocol(self, didFailWithError: error) } else { client?.urlProtocolDidFinishLoading(self) }
         }
         logOnce(response: task.response as? HTTPURLResponse, error: error)
-        if !(wasStopped && handedOverBody) { removeForwardedBodyFile() }
+        removeForwardedBodyFile()
     }
 
     func newBodyStream() -> InputStream? {
         stateLock.withLock { forwardedBodyFileURL }.flatMap { InputStream(url: $0) }
     }
 
-    func redirected(_ response: HTTPURLResponse, to newRequest: URLRequest) {
-        let next = (newRequest as NSURLRequest).mutableCopy() as! NSMutableURLRequest
-        URLProtocol.removeProperty(forKey: Self.handledKey, in: next)
-        // Same ID twice = the backend keeps only the first log and drops the real answer.
-        if addedRequestId { next.setValue(nil, forHTTPHeaderField: "X-Request-ID") }
-        if response.statusCode == 307 || response.statusCode == 308,
-           let file = stateLock.withLock({ forwardedBodyFileURL }) {
-            handedOverBody = true
-            URLProtocol.setProperty(file.path, forKey: Self.bodyFileKey, in: next)
-            next.httpBodyStream = InputStream(url: file)
-        }
-        logOnce(response: response, error: nil)
-        client?.urlProtocol(self, wasRedirectedTo: next as URLRequest, redirectResponse: response)
+    /// The app's delegate decides; without one the redirect is followed, as URLSession does.
+    func redirected(_ session: URLSession, _ task: URLSessionTask, _ response: HTTPURLResponse, to newRequest: URLRequest,
+                    _ answer: @escaping (URLRequest?) -> Void) {
+        let selector = #selector(URLSessionTaskDelegate.urlSession(_:task:willPerformHTTPRedirection:newRequest:completionHandler:))
+        guard let delegate = appDelegate as? URLSessionTaskDelegate, delegate.responds(to: selector) else { return answer(newRequest) }
+        delegate.urlSession?(session, task: task, willPerformHTTPRedirection: response, newRequest: newRequest, completionHandler: answer)
     }
 
     func challenged(_ session: URLSession, _ task: URLSessionTask, _ challenge: URLAuthenticationChallenge,
@@ -231,6 +212,9 @@ final class ForwardingSession: NSObject, URLSessionDataDelegate, @unchecked Send
         appDelegate = delegate
         let copy = configuration.copy() as! URLSessionConfiguration
         copy.protocolClasses = []
+        if ProcessInfo.processInfo.environment["CACHE"] == "own", copy.urlCache != nil {
+            copy.urlCache = URLCache(memoryCapacity: 10_000_000, diskCapacity: 0)
+        }
         session = URLSession(configuration: copy, delegate: self, delegateQueue: nil)
     }
     static func register(_ configuration: URLSessionConfiguration, _ delegate: URLSessionDelegate?) -> String {
@@ -257,8 +241,8 @@ final class ForwardingSession: NSObject, URLSessionDataDelegate, @unchecked Send
         loader?.finished(task, error: error)
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        loader(task)?.redirected(response, to: request)
-        completionHandler(nil)
+        guard let loader = loader(task) else { return completionHandler(request) }
+        loader.redirected(session, task, response, to: request, completionHandler)
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, needNewBodyStream completionHandler: @escaping (InputStream?) -> Void) {
         completionHandler(loader(task)?.newBodyStream())

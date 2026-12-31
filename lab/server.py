@@ -1,10 +1,13 @@
 """Local test server: HTTP and HTTPS (own certificate). Prints 'HTTP_PORT HTTPS_PORT', runs until killed."""
-import hashlib, json, ssl, sys, threading, time
+import functools, hashlib, json, ssl, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
 connections, hits, events = 0, {}, []
 lock = threading.Lock()
+
+@functools.lru_cache
+def big(n): return json.dumps({"items": [{"id": i, "name": "item", "token": "abc", "price": 9.5} for i in range(n)]}).encode()
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -46,7 +49,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path in ("/r302", "/r307"): self.send(int(path[2:]), {"redirect": 1}, [("Location", "/echo")])
         elif path == "/cached": self.send(200, {"n": 1}, [("Cache-Control", "max-age=600")])
         elif path == "/slow": time.sleep(float(q["t"][0])); self.send(200, {})
-        elif path == "/big": self.send(200, {"items": [{"id": i, "name": "item", "token": "abc", "price": 9.5} for i in range(int(q["n"][0]))]})
+        elif path == "/big": self.send(200, big(int(q["n"][0])))
         elif path == "/hits": self.send(200, {"n": hits.get(q["p"][0], 0)})
         elif path == "/connections": self.send(200, {"n": connections})
         elif path.endswith("/analytics/events"):

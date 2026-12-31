@@ -96,7 +96,7 @@ final class AppDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         case "disk":
             let body = Data(repeating: 66, count: 6_000_000)
             let r = await call(.shared, root + "/echo", body: body, stream: true, timeout: 20)
-            report("3 POST 6 MB, disk full (\(FileManager.default.temporaryDirectory.path.prefix(16)))", "\(r.status), body intact \(r.json["md5"] as? String == md5(body))")
+            report("3 POST 6 MB, writes above 1 MB fail", "\(r.status), body intact \(r.json["md5"] as? String == md5(body))")
         case "tempfiles":
             let body = Data(repeating: 67, count: 6_000_000)
             async let r = call(.shared, root + "/slow?t=1", body: body)
@@ -111,16 +111,16 @@ final class AppDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
             _ = await call(.shared, root + "/slow?t=9", body: Data(repeating: 67, count: 6_000_000), timeout: 20)
         case "leftover": report("3 body copies on disk after the app was killed", tempFiles())
         case "delay":
-            for (n, label) in [(1000, "48 KB"), (20_000, "1 MB")] {
+            for (n, label) in [(1000, "48 KB"), (15_500, "950 KB")] {
                 var times: [Double] = []
                 var size = 0
-                for i in 0..<7 {
+                for i in 0..<16 {
                     let s = DispatchTime.now().uptimeNanoseconds
                     let r = await call(.shared, root + "/big?n=\(n)&i=\(i)", timeout: 30); size = r.data.count
                     times.append(Double(DispatchTime.now().uptimeNanoseconds - s) / 1e6)
-                    try? await Task.sleep(nanoseconds: 700_000_000)
+                    try? await Task.sleep(nanoseconds: 250_000_000)
                 }
-                report("5 total time, median of 7, \(label) (\(size / 1000) KB)", String(format: "%.1f ms", times.sorted()[3]))
+                report("5 total time, median of 15, \(label) (\(size / 1000) KB)", String(format: "%.1f ms", times.dropFirst().sorted()[7]))
             }
         case "connections":
             let before = await call(.shared, root + "/connections").json["n"] as! Int
@@ -150,6 +150,10 @@ final class AppDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
             let d = AppDelegate(); d.allowsRedirect = false
             report("14 POST + 307, app refuses", await call(session(.ephemeral, d), root + "/r307?no", body: Data(repeating: 65, count: 300_000), timeout: 8).status)
             if captures { for x in (await logs("r307")) + (await logs("/echo")) { report("14 log", short(x) + " body=\(x.requestBody?.count ?? 0)") } }
+            let t = AppDelegate(); t.allowsRedirect = false
+            var tr = URLRequest(url: URL(string: root + "/r302?task")!); tr.timeoutInterval = 5
+            let ta = try? await URLSession.shared.data(for: tr, delegate: t)
+            report("9 delegate given per request, refuses", "HTTP \((ta?.1 as? HTTPURLResponse)?.statusCode ?? 0), asked \(t.redirects)x")
             report("14 body copies left on disk", tempFiles())
         case "cache":
             for _ in 0..<3 { _ = await call(.shared, root + "/cached?a"); try? await Task.sleep(nanoseconds: 300_000_000) }
