@@ -14,13 +14,14 @@ enum AnalyticsValue: Codable, Equatable, CustomStringConvertible {
     case double(Double)
     case bool(Bool)
 
-    /// Returns nil for unsupported types (arrays, dictionaries, dates, ...).
+    /// Returns nil for unsupported types (arrays, dictionaries, dates, ...) and for NaN and
+    /// infinity: JSON cannot hold them, and one such number would make its whole batch fail.
     init?(_ value: Any) {
         switch value {
         case let value as Bool: self = .bool(value)
         case let value as Int: self = .int(value)
-        case let value as Double: self = .double(value)
-        case let value as Float: self = .double(Double(value))
+        case let value as Double where value.isFinite: self = .double(value)
+        case let value as Float where value.isFinite: self = .double(Double(value))
         case let value as String: self = .string(value)
         default: return nil
         }

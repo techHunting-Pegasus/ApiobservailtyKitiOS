@@ -6,6 +6,7 @@
 //  is killed or offline:
 //      <supportDirectory>/pending-performance/samples.json      (max 2,000 samples)
 //      <supportDirectory>/pending-performance/issues/<id>.json  (max 50 reports)
+//      <supportDirectory>/pending-performance/open-hang.json    (only while the app is frozen)
 //  Both caps drop the OLDEST data, so a device that stays offline for days
 //  never fills the disk. Only used on the monitor queue (not thread-safe).
 //
@@ -57,6 +58,33 @@ struct PerformanceStore {
             APIObservabilityLogger.log("APIAnalytics: could not save performance samples: \(error.localizedDescription)")
             return false
         }
+    }
+
+    // MARK: - Open hang
+
+    private var openHangURL: URL { directory.appendingPathComponent("open-hang.json") }
+
+    /// Saves a hang that is still going on. Kept apart from `issues`, so it is only
+    /// uploaded when the app never recovered from it.
+    func saveOpenHang(_ hang: PerformanceIssuePayload) {
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try JSONEncoder().encode(hang).write(to: openHangURL, options: .atomic)
+        } catch {
+            APIObservabilityLogger.log("APIAnalytics: could not save the open hang: \(error.localizedDescription)")
+        }
+    }
+
+    func removeOpenHang() {
+        remove(openHangURL)
+    }
+
+    /// At launch: a hang still open means the app was killed while frozen, so report it.
+    func reportOpenHangOfLastRun() {
+        guard let data = try? Data(contentsOf: openHangURL) else { return }
+        removeOpenHang()
+        guard let hang = try? JSONDecoder().decode(PerformanceIssuePayload.self, from: data) else { return }
+        save(hang)
     }
 
     // MARK: - Issues

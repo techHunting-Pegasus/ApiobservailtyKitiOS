@@ -56,6 +56,10 @@ enum PerformanceTests {
     }
 
     static func main() throws {
+        // Child mode: freeze the main thread, so the parent can kill a frozen app.
+        if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "freeze-child" {
+            freezeMainThread(directory: CommandLine.arguments[2], seconds: Double(CommandLine.arguments[3])!)
+        }
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("performance-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -74,6 +78,7 @@ enum PerformanceTests {
         testPayloadBuilder()
         testStoreCaps(directory)
         testUploader(directory)
+        try testAppKilledWhileFrozen(directory)
         testEndpoints()
         testLiveMallocHook() // Last: it installs the real hook in this process.
         print("Performance tests passed")
@@ -398,6 +403,49 @@ enum PerformanceTests {
             let remaining = queue.sync { (store.loadSamples().count, store.issueFiles().count) }
             check(kept ? remaining == (3, 1) : remaining == (0, 0), "\(path): kept=\(kept) expected, got \(remaining)")
         }
+    }
+
+    /// A frozen app that is killed must leave one hang report; one that recovers must not
+    /// leave a second report next to the normal one.
+    static func testAppKilledWhileFrozen(_ directory: URL) throws {
+        for (seconds, isKilled) in [(30.0, true), (3.0, false)] {
+            let folder = directory.appendingPathComponent("frozen-\(isKilled)")
+            let child = Process()
+            child.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+            child.arguments = ["freeze-child", folder.path, "\(seconds)"]
+            try child.run()
+            if isKilled {
+                Thread.sleep(forTimeInterval: 7)
+                kill(child.processIdentifier, SIGKILL)
+            }
+            child.waitUntilExit()
+
+            let store = PerformanceStore(supportDirectory: folder)
+            store.reportOpenHangOfLastRun()
+            let hangs = store.issueFiles()
+                .compactMap { try? JSONDecoder().decode(PerformanceIssuePayload.self, from: Data(contentsOf: $0)) }
+                .filter { $0.kind == .hang }
+            check(hangs.count == 1, "killed=\(isKilled): \(hangs.count) hang reports instead of 1")
+            let expectedMark: AnalyticsValue? = isKilled ? .bool(true) : nil
+            check(hangs[0].metrics["app_killed"] == expectedMark, "killed=\(isKilled): wrong app_killed mark")
+            check(!hangs[0].frames.isEmpty, "killed=\(isKilled): the hang has no stack")
+            store.reportOpenHangOfLastRun()
+            check(store.issueFiles().count == hangs.count, "killed=\(isKilled): the hang was reported twice")
+        }
+    }
+
+    static func freezeMainThread(directory: String, seconds: TimeInterval) -> Never {
+        MainActor.assumeIsolated {
+            PerformanceMonitor.shared.start(PerformanceMonitor.Settings(
+                apiKey: "test", samplesURL: URL(string: "http://127.0.0.1:9/samples")!,
+                issuesURL: URL(string: "http://127.0.0.1:9/issues")!, profiling: false, device: device,
+                supportDirectory: URL(fileURLWithPath: directory), screenName: { "Home" }
+            ))
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(1.5))
+        Thread.sleep(forTimeInterval: seconds)
+        RunLoop.main.run(until: Date().addingTimeInterval(1.5))
+        exit(0)
     }
 
     /// The real malloc_logger hook: 20 x 1 MB kept alive must show as one hotspot.

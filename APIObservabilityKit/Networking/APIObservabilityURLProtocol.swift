@@ -12,14 +12,20 @@ final class APIObservabilityURLProtocol: URLProtocol, @unchecked Sendable {
     private static let handledKey =
         "APIObservabilityURLProtocolHandled"
 
+    /// Builds and prints the logs, so the app never waits for masking a large body.
+    static let logQueue = DispatchQueue(label: "com.apiobservability.log-builder", qos: .utility)
+
     /// `stopLoading` runs on the URL loading thread and the session callbacks on the
     /// session's own queue, often at the same moment (a request that ends or is
-    /// cancelled). Without the lock both could release the same object: a crash.
+    /// cancelled). The lock keeps both from changing the same object: a crash.
     private let stateLock = NSLock()
 
-    private var session: URLSession? // Guarded by stateLock.
+    private var forwardedTask: URLSessionTask? // Guarded by stateLock.
+    private var isStopped = false // Guarded by stateLock.
 
     private var startDate: Date?
+    /// When the server last sent something. The app's timeout counts from here.
+    private var lastActivity: Date?
 
     private var captureConfiguration: APIObservabilityConfiguration?
 
@@ -73,6 +79,7 @@ final class APIObservabilityURLProtocol: URLProtocol, @unchecked Sendable {
             requestId = request.value(forHTTPHeaderField: "X-Request-ID")
                 ?? UUID().uuidString
             startDate = Date()
+            lastActivity = startDate
         }
 
         // A full copy preserves POST bodies, body streams, headers and request
@@ -86,8 +93,8 @@ final class APIObservabilityURLProtocol: URLProtocol, @unchecked Sendable {
             client?.urlProtocol(self, didFailWithError: error)
             return
         }
-        if captureConfiguration != nil {
-            captureRequest()
+        if let configuration = captureConfiguration, configuration.logToConsole {
+            Self.logQueue.async { self.captureRequest() }
         }
 
         URLProtocol.setProperty(
@@ -106,37 +113,35 @@ final class APIObservabilityURLProtocol: URLProtocol, @unchecked Sendable {
             )
         }
 
-        let sessionConfiguration = URLSessionConfiguration.ephemeral
-        sessionConfiguration.protocolClasses = []
-
-        let session = URLSession(
-            configuration: sessionConfiguration,
-            delegate: self,
-            delegateQueue: nil
-        )
-
-        stateLock.withLock { self.session = session }
-
-        session.dataTask(
-            with: mutableRequest as URLRequest
-        ).resume()
+        let sessionId = request.value(forHTTPHeaderField: ForwardingSessionPool.idHeader)
+        mutableRequest.setValue(nil, forHTTPHeaderField: ForwardingSessionPool.idHeader)
+        let task = ForwardingSessionPool.shared.session(forId: sessionId)
+            .makeTask(with: mutableRequest as URLRequest, for: self)
+        stateLock.withLock { forwardedTask = task }
+        task.resume()
     }
 
     override func stopLoading() {
 
-        // Also cancels the session's task.
-        takeSession()?.invalidateAndCancel()
+        let task = stateLock.withLock {
+            isStopped = true
+            return forwardedTask
+        }
+        // Does nothing when the task has already ended.
+        task?.cancel()
         removeForwardedBodyFile()
     }
 
-    /// Returns the session and forgets it, so only one thread ever cleans it up.
-    /// nil when the other thread was first.
-    private func takeSession() -> URLSession? {
-        stateLock.withLock {
-            let current = session
-            session = nil
-            return current
-        }
+    /// After `stopLoading` the client must not be called any more.
+    private var clientIfRunning: URLProtocolClient? {
+        stateLock.withLock { isStopped } ? nil : client
+    }
+
+    /// The app's headers, without the hidden one the SDK added.
+    private var appHeaders: [String: String]? {
+        var headers = request.allHTTPHeaderFields
+        headers?[ForwardingSessionPool.idHeader] = nil
+        return headers
     }
 
     private func prepareRequestBody(_ forwardedRequest: NSMutableURLRequest) throws {
@@ -190,6 +195,11 @@ final class APIObservabilityURLProtocol: URLProtocol, @unchecked Sendable {
         forwardedRequest.httpBodyStream = InputStream(url: fileURL)
     }
 
+    /// The saved body again, from its start. nil when the SDK did not save it.
+    func makeBodyStream() -> InputStream? {
+        stateLock.withLock { forwardedBodyFileURL }.flatMap { InputStream(url: $0) }
+    }
+
     private func removeForwardedBodyFile() {
         let fileURL = stateLock.withLock {
             let current = forwardedBodyFileURL
@@ -222,7 +232,7 @@ final class APIObservabilityURLProtocol: URLProtocol, @unchecked Sendable {
         let headers =
             configuration.logRequestHeaders
             ? APILogSanitizer.sanitizeHeaders(
-                request.allHTTPHeaderFields,
+                appHeaders,
                 sensitiveKeys:
                     configuration.sensitiveHeaders
             )
@@ -261,11 +271,9 @@ final class APIObservabilityURLProtocol: URLProtocol, @unchecked Sendable {
 
     private func captureResponse(
         response: HTTPURLResponse?,
-        error: Error?
+        error: Error?,
+        completedAt: Date
     ) {
-
-        let completedAt =
-            Date()
 
         let startedAt =
             startDate ?? completedAt
@@ -275,8 +283,7 @@ final class APIObservabilityURLProtocol: URLProtocol, @unchecked Sendable {
                 startedAt
             )
 
-        guard let configuration = captureConfiguration,
-              APIObservability.shared.configuration?.enabled == true else {
+        guard let configuration = captureConfiguration else {
             return
         }
 
@@ -319,7 +326,7 @@ final class APIObservabilityURLProtocol: URLProtocol, @unchecked Sendable {
                 requestHeaders:
                     configuration.uploadRequestHeaders
                     ? APILogSanitizer.sanitizeHeaders(
-                        request.allHTTPHeaderFields,
+                        appHeaders,
                         sensitiveKeys:
                             configuration
                             .sensitiveHeaders
@@ -334,7 +341,7 @@ final class APIObservabilityURLProtocol: URLProtocol, @unchecked Sendable {
                 responseBody:
                     configuration.uploadResponseBody ? responseBody : nil,
                 error:
-                    error?.localizedDescription,
+                    error.map(Self.describe),
                 startedAt:
                     startedAt,
                 completedAt:
@@ -407,7 +414,7 @@ final class APIObservabilityURLProtocol: URLProtocol, @unchecked Sendable {
             \(configuration.logResponseBody ? (responseBody ?? "nil") : "nil")
 
             Error:
-            \(error?.localizedDescription ?? "nil")
+            \(error.map(Self.describe) ?? "nil")
 
             ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
             """)
@@ -415,36 +422,20 @@ final class APIObservabilityURLProtocol: URLProtocol, @unchecked Sendable {
     }
 }
 
-extension APIObservabilityURLProtocol:
-    URLSessionDataDelegate {
+// MARK: - Callbacks from ForwardingSession (one at a time, on its queue)
 
-    func urlSession(
-        _ session: URLSession,
-        dataTask: URLSessionDataTask,
-        didReceive response: URLResponse,
-        completionHandler:
-            @escaping (
-                URLSession.ResponseDisposition
-            ) -> Void
-    ) {
+extension APIObservabilityURLProtocol {
 
-        client?.urlProtocol(
-            self,
-            didReceive:
-                response,
-            cacheStoragePolicy:
-                .notAllowed
+    func didReceive(_ response: URLResponse) {
+        lastActivity = Date()
+        clientIfRunning?.urlProtocol(
+            self, didReceive: response,
+            cacheStoragePolicy: Self.cachePolicy(for: request, response: response)
         )
-
-        completionHandler(.allow)
     }
 
-    func urlSession(
-        _ session: URLSession,
-        dataTask: URLSessionDataTask,
-        didReceive data: Data
-    ) {
-
+    func didReceive(_ data: Data) {
+        lastActivity = Date()
         if let configuration = captureConfiguration,
            configuration.logResponseBody
             || (configuration.uploadLogs && configuration.uploadResponseBody) {
@@ -452,42 +443,55 @@ extension APIObservabilityURLProtocol:
             responseBodyTruncated = responseBodyTruncated || data.count > remaining
             responseData.append(data.prefix(remaining))
         }
-
-        client?.urlProtocol(
-            self,
-            didLoad: data
-        )
+        clientIfRunning?.urlProtocol(self, didLoad: data)
     }
 
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        didCompleteWithError error: Error?
-    ) {
-
-        captureResponse(
-            response: task.response as? HTTPURLResponse,
-            error: error
-        )
-        session.finishTasksAndInvalidate()
-        removeForwardedBodyFile()
-
-        // Already stopped (cancelled by the app): the client must not be called any more.
-        guard takeSession() != nil else { return }
-
+    func didComplete(response: HTTPURLResponse?, error: Error?) {
+        // Before the answer: the app may stop the SDK as soon as it has it. The log itself is
+        // built on `logQueue`, so the app does not wait for it.
+        queueLog(response: response, error: error)
         if let error {
-
-            client?.urlProtocol(
-                self,
-                didFailWithError:
-                    error
-            )
-
+            clientIfRunning?.urlProtocol(self, didFailWithError: error)
         } else {
-
-            client?.urlProtocolDidFinishLoading(
-                self
-            )
+            clientIfRunning?.urlProtocolDidFinishLoading(self)
         }
+        removeForwardedBodyFile()
+    }
+
+    private func queueLog(response: HTTPURLResponse?, error: Error?) {
+        guard captureConfiguration != nil,
+              APIObservability.shared.configuration?.enabled == true else { return }
+        let completedAt = Date()
+        let loggedError = appTimeout(error, at: completedAt) ?? error
+        Self.logQueue.async {
+            self.captureResponse(response: response, error: loggedError, completedAt: completedAt)
+        }
+    }
+
+    /// The app's own timeout reaches the SDK as a cancel, exactly like a user leaving the
+    /// screen. Only the time without any answer tells them apart. nil = not a timeout.
+    private func appTimeout(_ error: Error?, at completedAt: Date) -> Error? {
+        guard (error as? URLError)?.code == .cancelled, let lastActivity,
+              // 2 % less: the app's timer starts a moment before `startLoading`.
+              completedAt.timeIntervalSince(lastActivity) >= request.timeoutInterval * 0.98
+        else { return nil }
+        return URLError(.timedOut)
+    }
+
+    /// "The request timed out. [NSURLErrorDomain -1001]". The text depends on the phone's
+    /// language, the code does not. The backend finds cancelled requests by their code (-999).
+    static func describe(_ error: Error) -> String {
+        let error = error as NSError
+        return "\(error.localizedDescription) [\(error.domain) \(error.code)]"
+    }
+
+    /// iOS stores whatever a URLProtocol allows, so "no-store" must be respected here.
+    static func cachePolicy(for request: URLRequest, response: URLResponse) -> URLCache.StoragePolicy {
+        let cacheControl = [
+            request.value(forHTTPHeaderField: "Cache-Control"),
+            (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Cache-Control"),
+        ]
+        let isForbidden = cacheControl.contains { $0?.lowercased().contains("no-store") == true }
+        return isForbidden ? .notAllowed : .allowed
     }
 }

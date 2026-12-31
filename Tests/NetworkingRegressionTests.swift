@@ -91,7 +91,7 @@ enum NetworkingRegressionTests {
         check(post["body"] as? String == String(data: request.httpBody!, encoding: .utf8),
               "POST body changed")
 
-        let logs = APIObservabilityStore.shared.pendingLogs(limit: 100)
+        let logs = savedLogs()
         check(logs.count == 2, "Expected one log per observed request")
         check(logs[0].url == root + "/get?asset=274367", "Captured the wrong URL")
         check(logs[0].requestId == "existing-request-id", "Request and log IDs do not match")
@@ -111,7 +111,7 @@ enum NetworkingRegressionTests {
         let streamResult = try send(streamed, using: session)
         check(streamResult["body"] as? String == String(data: request.httpBody!, encoding: .utf8),
               "Streamed POST lost its body")
-        let streamLog = APIObservabilityStore.shared.pendingLogs(limit: 100).last!
+        let streamLog = savedLogs().last!
         check(streamLog.requestBody?.contains("******") == true, "Streamed POST was not captured")
 
         // Restart with an existing configured session to verify filters still apply.
@@ -126,14 +126,14 @@ enum NetworkingRegressionTests {
         check(ignored["method"] as? String == "POST", "Ignored POST changed into GET")
         check(ignored["body"] as? String == String(data: request.httpBody!, encoding: .utf8),
               "Ignored POST lost its body")
-        check(APIObservabilityStore.shared.pendingLogs(limit: 100).count == 3, "Ignored request was logged")
+        check(savedLogs().count == 3, "Ignored request was logged")
 
         sdk.stop()
         sdk.start(configuration: .init(enabled: false, uploadLogs: false))
         check(!APIObservabilityURLProtocol.canInit(with: request), "Disabled SDK intercepted a request")
         let disabled = try send(request, using: session)
         check(disabled["method"] as? String == "POST", "Disabled SDK changed the method")
-        check(APIObservabilityStore.shared.pendingLogs(limit: 100).count == 3, "Disabled SDK logged a request")
+        check(savedLogs().count == 3, "Disabled SDK logged a request")
 
         let truncated = APILogSanitizer.sanitizeBody(
             Data(#"{"password":"secret","padding":"abcdefghijklmnopqrstuvwxyz"}"#.utf8),
@@ -144,7 +144,7 @@ enum NetworkingRegressionTests {
         // 16 upload flag combinations, with the console flags set oppositely.
         sdk.stop()
         APIObservabilityStore.shared.removeAll()
-        check(APIObservabilityStore.shared.pendingLogs(limit: 100).isEmpty, "Store did not clear")
+        check(savedLogs().isEmpty, "Store did not clear")
         for mask in 0..<16 {
             sdk.start(configuration: .init(
                 logRequestHeaders: mask & 1 == 0,
@@ -185,12 +185,18 @@ enum NetworkingRegressionTests {
         print("PASS: custom sessions, filters, GET/POST forwarding, correlation, redaction, disabled capture")
     }
 
+    /// Logs are built after the app got its answer, on their own queue.
+    static func savedLogs() -> [APIRequestLog] {
+        APIObservabilityURLProtocol.logQueue.sync {}
+        return APIObservabilityStore.shared.pendingLogs(limit: 100)
+    }
+
     static func waitForUpload() {
         let deadline = Date().addingTimeInterval(10)
-        while !APIObservabilityStore.shared.pendingLogs(limit: 100).isEmpty && Date() < deadline {
+        while !savedLogs().isEmpty && Date() < deadline {
             Thread.sleep(forTimeInterval: 0.01)
         }
-        check(APIObservabilityStore.shared.pendingLogs(limit: 100).isEmpty,
+        check(savedLogs().isEmpty,
               "Monitoring upload did not complete")
     }
 }

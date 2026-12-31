@@ -20,7 +20,8 @@ final class HangDetector {
 
     private let mainThread: thread_t
     private var pingSentAt: Date?
-    private var hangStack: [UInt64]?
+    /// The main thread's stack while it is stuck; nil when it is not.
+    private(set) var hangStack: [UInt64]?
     private var lastReport: Date?
     private var isInBackground = false
 

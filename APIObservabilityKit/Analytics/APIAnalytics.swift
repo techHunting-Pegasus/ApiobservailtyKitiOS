@@ -47,7 +47,14 @@ public final class APIAnalytics: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.apiobservability.analytics")
     private var configuration: APIAnalyticsConfiguration?
     private var context: Context?
-    private var debug = false
+    /// Has its own lock: `isDebugEnabled` is read on the main thread, which must never wait
+    /// for `queue` while that writes events to disk.
+    private var debug: Bool {
+        get { debugLock.withLock { storedDebug } }
+        set { debugLock.withLock { storedDebug = newValue } }
+    }
+    private let debugLock = NSLock()
+    private var storedDebug = false // Guarded by debugLock.
     /// The dashboard's live debug switch for this user (see `AnalyticsBatch.liveDebug`).
     private var liveDebug = false
     private var didWarnNotStarted = false
@@ -241,7 +248,7 @@ public final class APIAnalytics: @unchecked Sendable {
     }
 
     public var isDebugEnabled: Bool {
-        queue.sync { debug }
+        debug
     }
 
     /// Uploads all pending events now.
@@ -708,7 +715,7 @@ public final class APIAnalytics: @unchecked Sendable {
         var properties: [String: AnalyticsValue] = [:]
         for (key, value) in parameters {
             guard isValidName(key), let value = AnalyticsValue(value) else {
-                APIObservabilityLogger.write("APIAnalytics: parameter \"\(key)\" dropped (invalid name or unsupported type)")
+                APIObservabilityLogger.write("APIAnalytics: parameter \"\(key)\" dropped (invalid name, unsupported type, NaN or infinity)")
                 continue
             }
             properties[key] = value

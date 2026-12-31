@@ -140,11 +140,45 @@ before your app decrypts it. Upload delivery still requires the monitoring serve
 to accept the payload and API key.
 
 Set `uploadLogs: false` in the startup configuration for console-only debugging.
-Session delegates, cookie storage, caches, and other transport settings on the
-outer session are not automatically inherited by the interceptor's forwarding
-session. Apps with custom authentication delegates or redirect policies need
-separate integration testing. Background sessions are not supported by this
-URLProtocol integration.
+Background sessions are not supported by this URLProtocol integration.
+
+## How a captured request is sent
+
+```
+app's URLSession -> APIObservabilityURLProtocol -> ForwardingSession -> server
+                                                        |
+                       logins, certificates, redirects  v
+                                              the app's own delegate
+```
+
+The SDK sends the request itself, through a copy of your session's configuration. So your
+cookies, cache, timeouts and connection reuse work as they do without the SDK.
+
+**If your session has a delegate** that handles logins, certificates (SSL pinning) or
+redirects, pass it here too:
+
+```swift
+let config = APIObservability.shared.configureURLSessionConfiguration(.default, delegate: self)
+let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+```
+
+- Without `delegate:`, iOS's normal handling is used: a pinned or self-signed certificate is
+  then checked by iOS only, and logins and redirects do not reach your delegate.
+- If you give URLSession a `delegateQueue`, pass the same one here.
+- A delegate given per request (`data(for:delegate:)`) needs nothing extra.
+- Your delegate gets your own task, but the `session` argument is the SDK's.
+- Call the helper last, after all other changes to the configuration. It adds the header
+  `X-APIObservability-Session`, which the SDK removes before sending. Setting
+  `httpAdditionalHeaders` afterwards deletes it, and the session then uses the shared cookies.
+  Requests the SDK does not capture (`ignoredHosts`, after `stop()`) carry this random id.
+- Create a session once and reuse it. The SDK remembers the 50 last used sessions; an older one
+  still works, but starts without its cookies.
+- With both request body switches off, the SDK keeps no copy of the body, so a POST that the
+  server redirects (307/308) or answers with a login request cannot be sent again.
+
+Errors in the logs end with their code, e.g. `The request timed out. [NSURLErrorDomain -1001]`.
+Requests cancelled by the app end with `[NSURLErrorDomain -999]`; the dashboard does not count
+them as errors.
 
 ## Analytics (Firebase-style events)
 
@@ -172,7 +206,8 @@ Events go to `POST /api/v1/analytics/events` with the `X-API-Key` header.
 - Pending events are saved to disk and survive an app kill. Network errors,
   408, 429 and 5xx are retried on the next flush; other 4xx responses drop the batch.
 - Event and parameter names: letters, digits and `_`, starting with a letter,
-  max 40 characters. Parameter values: `String`, `Int`, `Double`, `Bool`.
+  max 40 characters. Parameter values: `String`, `Int`, `Double`, `Bool`. A NaN or infinite
+  number is left out (JSON cannot hold it); the event itself is still sent.
 
 ### Automatic events
 
@@ -197,7 +232,8 @@ logs `app_error` (`error_domain`, `error_code`, `error_description`, `context`).
 Crashes cannot be uploaded while the app dies, so a small marker file is written
 and `app_crash` is sent on the next launch. The handlers call any crash reporter
 installed before them (Crashlytics, Sentry, ...). Pass `autoTrackCrashes: false`
-to install none. Force-quit and out-of-memory kills cannot be detected.
+to install none. Force-quit and out-of-memory kills cannot be detected. Endless recursion
+(stack overflow) is recorded on the main thread only.
 
 ### Screen tracking
 
@@ -327,7 +363,7 @@ APIAnalytics.shared.start(configuration: .init(
 | Sample (Memory / CPU / Battery charts) | every 60 s | MB, %, %/h | the screen on display |
 | `leak` | a popped / dismissed view controller still alive 3 s later | – | exact: class, its file:line, where it was created |
 | `cpu_hotspot` | app CPU ≥ 70 %: 20 samples of the busiest thread, 50 ms apart | % | exact: the hottest app line |
-| `hang` | main thread stuck ≥ 2 s | ms | exact: what main was running |
+| `hang` | main thread stuck ≥ 2 s. An app killed while frozen reports it on the next launch, with `app_killed` and 2,000 ms (the real length is unknown) | ms | exact: what main was running |
 | `memory_spike` | footprint ≥ 50 % of the limit, or +150 MB in 5 s | MB | what main was running at that moment |
 | `memory_warning` | iOS memory warning | MB | what main was running at that moment |
 | `memory_hotspot` | only with `performanceProfiling`: ≥ 5 MB live from one stack | MB (estimated) | exact: the allocating line |
@@ -590,6 +626,18 @@ disabled uploads without contacting production APIs. They also verify actual
 monitoring JSON and console output for all 16 upload field combinations, with
 opposite console settings, and upload of a failed HTTP response.
 
+## Run transparency tests (the app must not notice the SDK)
+
+```sh
+bash scripts/test-transparency.sh   # on macOS, about a minute; not next to other tests
+```
+
+Runs the same requests once without and once with the SDK and compares what the app gets:
+cookies, logins, certificates, redirects, POST bodies, cache, connections, timeouts. Any
+difference fails the test. Then it checks that the logs are right.
+
+`bash scripts/test-analytics.sh` tests the pending events on disk and numbers JSON cannot hold.
+
 ## Run host safety tests (the SDK must never crash the app)
 
 ```sh
@@ -614,8 +662,7 @@ What the SDK does in these cases:
   overflows the small stack of a background thread on such bodies.
 - A damaged log file or a full disk makes the uploader wait or stop; it does not try again at once.
 
-Known limits: the SDK is tested in the app itself, not in app extensions, and for captured requests the
-app's own authentication delegate (such as certificate pinning) is not called.
+Known limit: the SDK is tested in the app itself, not in app extensions.
 
 ## Build the XCFramework
 

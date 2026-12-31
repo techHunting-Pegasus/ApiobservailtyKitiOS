@@ -49,6 +49,7 @@ final class PerformanceMonitor: @unchecked Sendable {
     private var sampler: ResourceSampler?
     private var cpuDetector: CPUHotspotDetector?
     private var hangDetector: HangDetector?
+    private var isOpenHangSaved = false
     private let memoryDetector = MemoryEventDetector()
     private var allocationTracker: AllocationTracker?
     private var mainThread: thread_t = 0
@@ -103,6 +104,7 @@ final class PerformanceMonitor: @unchecked Sendable {
         #endif
         allocationTracker?.uninstall()
         allocationTracker = nil
+        removeOpenHang()
         hangDetector = nil
         cpuDetector = nil
         sampler = nil
@@ -114,6 +116,7 @@ final class PerformanceMonitor: @unchecked Sendable {
         self.settings = settings
         self.mainThread = mainThread
         store = PerformanceStore(supportDirectory: settings.supportDirectory)
+        store?.reportOpenHangOfLastRun()
         uploader = PerformanceUploader(samplesURL: settings.samplesURL, issuesURL: settings.issuesURL, apiKey: settings.apiKey)
         sampler = ResourceSampler(device: settings.device)
         cpuDetector = CPUHotspotDetector(images: images, mainThread: mainThread)
@@ -158,15 +161,40 @@ final class PerformanceMonitor: @unchecked Sendable {
     /// Watchdog: ping main; HangDetector decides when it is a hang.
     private func hangTick() {
         guard let hangDetector, hangDetector.tick() else { return }
-        queue.asyncAfter(deadline: .now() + HangDetector.threshold) { hangDetector.checkStuck() }
+        queue.asyncAfter(deadline: .now() + HangDetector.threshold) {
+            hangDetector.checkStuck()
+            self.saveOpenHang(stack: hangDetector.hangStack)
+        }
         DispatchQueue.main.async { [queue] in
             let answeredAt = Date()
             queue.async {
+                self.removeOpenHang()
                 if let event = hangDetector.pongReceived(at: answeredAt, screen: self.currentScreen()) {
                     self.record(event)
                 }
             }
         }
+    }
+
+    /// The main thread is stuck right now. If the user or iOS kills the app before it
+    /// recovers, nothing else would be left of this hang. Its real length is not known yet.
+    private func saveOpenHang(stack: [UInt64]?) {
+        guard let settings, let store, let stack, !stack.isEmpty else { return }
+        let event = PerformanceEvent(
+            kind: .hang, value: HangDetector.threshold * 1000, screen: currentScreen(),
+            metrics: ["app_killed": .bool(true)], frames: stack
+        )
+        store.saveOpenHang(PerformanceReportBuilder.makeIssue(
+            event, device: settings.device, images: images.images(covering: stack)
+        ))
+        isOpenHangSaved = true
+    }
+
+    /// The app recovered: `HangDetector` reports the hang with its real length.
+    private func removeOpenHang() {
+        guard isOpenHangSaved else { return }
+        isOpenHangSaved = false
+        store?.removeOpenHang()
     }
 
     /// CPU hotspots and memory spikes, every 5 s.
@@ -269,6 +297,7 @@ final class PerformanceMonitor: @unchecked Sendable {
         task = application.beginBackgroundTask(withName: "APIObservability.performance", expirationHandler: endTask)
         queue.async {
             self.hangDetector?.setInBackground(true)
+            self.removeOpenHang()
             self.uploadPending { DispatchQueue.main.async(execute: endTask) }
         }
     }

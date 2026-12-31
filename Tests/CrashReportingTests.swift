@@ -35,6 +35,10 @@ enum CrashReportingTests {
         if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "crash-child" {
             crashOnPurpose(markerPath: CommandLine.arguments[2])
         }
+        if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "overflow-child" {
+            AnalyticsCrashReporter.install(markerURL: URL(fileURLWithPath: CommandLine.arguments[2]))
+            exit(Int32(truncatingIfNeeded: overflowStack(1)))
+        }
 
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("crash-tests-\(UUID().uuidString)", isDirectory: true)
@@ -48,6 +52,7 @@ enum CrashReportingTests {
         testUploader(directory)
         testCrashesURL()
         try testRealSignalCrash(directory)
+        try testStackOverflow(directory)
         print("Crash reporting tests passed")
     }
 
@@ -216,6 +221,27 @@ enum CrashReportingTests {
         let payload = CrashReportPayload.make(report: report!, context: context, anonymousId: nil, isDebug: false)
         check(payload?.binaryImages.contains { $0.name == executableName } == true, "Payload lost the app image")
         print("  child crash frames: \(frames.prefix(4).map { "0x" + String($0, radix: 16) })")
+    }
+
+    /// Endless recursion on the main thread leaves no stack for the handler: it needs its own.
+    static func testStackOverflow(_ directory: URL) throws {
+        let marker = directory.appendingPathComponent("overflow.marker")
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+        child.arguments = ["overflow-child", marker.path]
+        try child.run()
+        child.waitUntilExit()
+        check(child.terminationReason == .uncaughtSignal, "Child did not die from a signal")
+        let report = AnalyticsCrashReporter.takePendingReport(markerURL: marker)
+        check(report != nil, "A stack overflow on the main thread was not recorded")
+        check((report?.frames.count ?? 0) > 10, "The stack overflow has no stack")
+    }
+
+    /// The array and the addition after the call keep the compiler from making it a loop.
+    @inline(never)
+    static func overflowStack(_ depth: Int) -> Int {
+        let values = [depth, depth + 1]
+        return overflowStack(depth + 1) + values[depth % 2]
     }
 
     @inline(never)

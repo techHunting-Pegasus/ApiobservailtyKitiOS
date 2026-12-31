@@ -47,6 +47,7 @@ enum AnalyticsCrashReporter {
         installed = true
 
         prepareSignalHandlerBuffers()
+        prepareSignalStack()
 
         previousExceptionHandler = NSGetUncaughtExceptionHandler()
         NSSetUncaughtExceptionHandler { exception in
@@ -57,7 +58,8 @@ enum AnalyticsCrashReporter {
         for (index, signalNumber) in handledSignals.enumerated() {
             var action = sigaction()
             action.__sigaction_u.__sa_sigaction = analyticsSignalHandler
-            action.sa_flags = SA_SIGINFO
+            // ONSTACK: run on the stack from `prepareSignalStack`, if the thread has one.
+            action.sa_flags = SA_SIGINFO | SA_ONSTACK
             sigemptyset(&action.sa_mask)
             if sigaction(signalNumber, &action, previousActions + index) != 0 {
                 // Could not install: make the saved "previous" action the default one.
@@ -171,6 +173,21 @@ private func prepareSignalHandlerBuffers() {
     // The first `backtrace` call loads and sets up the unwinder (it may allocate).
     // Doing it now means the call inside the signal handler does not.
     _ = backtrace(frames, Int32(capacity))
+}
+
+/// Endless recursion fills the thread's stack, so the handler has no room to run and the crash
+/// is not recorded. This gives it a stack of its own. iOS sets one per thread, so only the
+/// calling thread is covered: `install` runs on the main thread, where most app code runs.
+private func prepareSignalStack() {
+    var current = stack_t()
+    // Another crash reporter may have set one: keep it.
+    guard sigaltstack(nil, &current) == 0, current.ss_flags & SS_DISABLE != 0 else { return }
+    let size = Int(SIGSTKSZ)
+    var stack = stack_t()
+    // Never freed: a crash can happen at any time.
+    stack.ss_sp = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: 16)
+    stack.ss_size = numericCast(size)
+    sigaltstack(&stack, nil)
 }
 
 private func analyticsRecordException(_ exception: NSException) {

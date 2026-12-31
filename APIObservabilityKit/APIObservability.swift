@@ -43,16 +43,35 @@ public final class APIObservability: @unchecked Sendable {
 
     private init() {}
 
-    /// Call before creating each custom URLSession. Existing session settings and
-    /// other protocol classes are preserved; the supplied configuration is copied.
+    /// Call before creating each custom URLSession, as the last change to its configuration.
+    /// Existing session settings and other protocol classes are preserved; the supplied
+    /// configuration is copied.
+    ///
+    /// - Parameters:
+    ///   - delegate: the delegate you give the URLSession. Needed when it handles logins,
+    ///     certificates (SSL pinning) or redirects: the SDK asks it for captured requests.
+    ///     Not needed for a delegate given per request. Kept weakly.
+    ///   - delegateQueue: the queue you give the URLSession, e.g. `.main`. nil = any thread.
     public func configureURLSessionConfiguration(
-        _ configuration: URLSessionConfiguration
+        _ configuration: URLSessionConfiguration,
+        delegate: URLSessionDelegate? = nil,
+        delegateQueue: OperationQueue? = nil
     ) -> URLSessionConfiguration {
         let configured = configuration.copy() as! URLSessionConfiguration
         var protocols = configured.protocolClasses ?? []
         protocols.removeAll { $0 == APIObservabilityURLProtocol.self }
         protocols.insert(APIObservabilityURLProtocol.self, at: 0)
         configured.protocolClasses = protocols
+
+        // iOS never runs a URLProtocol in a background session.
+        guard configured.identifier == nil else { return configured }
+        var headers = configured.httpAdditionalHeaders ?? [:]
+        headers[ForwardingSessionPool.idHeader] = nil // Set when the app configures it twice.
+        configured.httpAdditionalHeaders = headers
+        headers[ForwardingSessionPool.idHeader] = ForwardingSessionPool.shared.register(
+            ForwardingSession(configured, delegate: delegate, delegateQueue: delegateQueue)
+        )
+        configured.httpAdditionalHeaders = headers
         return configured
     }
 
